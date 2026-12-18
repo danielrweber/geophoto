@@ -1,0 +1,149 @@
+import json
+import os
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+from PIL import Image
+
+from geophoto.geocode import Hit, LookupResult
+from geophoto.metadata import read_info
+from geophoto.server import serve
+
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        os.environ["GEOPHOTO_CONFIG_DIR"] = str(Path(self.tmp.name) / "config")
+        os.environ["GEOPHOTO_BACKUP_DIR"] = str(Path(self.tmp.name) / "backups")
+        os.environ["GEOPHOTO_CACHE_DIR"] = str(Path(self.tmp.name) / "cache")
+        self.httpd, self.url = serve()
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        page = urllib.request.urlopen(self.url, timeout=5).read().decode()
+        marker = 'name="geophoto-token" content="'
+        start = page.index(marker) + len(marker)
+        self.token = page[start : page.index('"', start)]
+
+    def tearDown(self):
+        for key in ("GEOPHOTO_CONFIG_DIR", "GEOPHOTO_BACKUP_DIR", "GEOPHOTO_CACHE_DIR"):
+            os.environ.pop(key, None)
+
+    def request(self, path, body=None, token=True):
+        data = None if body is None else json.dumps(body).encode()
+        headers = {}
+        if token:
+            headers["X-GeoPhoto-Token"] = self.token
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.url.rstrip("/") + path, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=20) as response:
+                raw = response.read()
+                return response.status, json.loads(raw.decode() or "null")
+        except urllib.error.HTTPError as exc:
+            raw = exc.read().decode()
+            return exc.code, json.loads(raw) if raw else {}
+
+    def test_drop_writes_jpeg_and_asks_before_a_second_overwrite(self):
+        folder = Path(self.tmp.name) / "photos"
+        folder.mkdir()
+        path = folder / "frame.jpg"
+        Image.new("RGB", (32, 20), (8, 16, 24)).save(path, "JPEG", quality=85)
+        before = path.read_bytes()
+        status, opened = self.request("/api/open", {"path": str(folder)})
+        self.assertEqual(status, 200, opened)
+
+        with mock.patch("geophoto.server.lookup", return_value=LookupResult([Hit(1, 2, "Nowhere", "nominatim")], "osm", "auto")):
+            status, found = self.request("/api/geocode", {"query": "Nowhere"})
+        self.assertEqual(status, 200)
+        self.assertEqual(found["hits"][0]["name"], "Nowhere")
+        self.assertEqual(path.read_bytes(), before)
+
+        status, wrote = self.request(
+            "/api/write",
+            {
+                "ids": ["frame.jpg"],
+                "lat": -33.86882,
+                "lon": 151.20929,
+                "altitude": 35,
+                "heading": 90,
+                "city": "Sydney",
+                "state": "New South Wales",
+                "country": "Australia",
+                "country_code": "AU",
+                "sublocation": "Harbour",
+                "overwrite": "ask",
+            },
+        )
+        self.assertEqual(status, 200, wrote)
+        self.assertIn("Immich was not refreshed.", wrote["message"])
+        info = read_info(path)
+        self.assertAlmostEqual(info.lat, -33.86882, places=5)
+        self.assertAlmostEqual(info.lon, 151.20929, places=5)
+        self.assertEqual(info.city, "Sydney")
+        self.assertAlmostEqual(info.heading, 90, places=2)
+        self.assertTrue(str(info.heading_ref).upper().startswith("T"))
+
+        status, confirm = self.request(
+            "/api/write",
+            {"ids": ["frame.jpg"], "lat": 48.85826, "lon": 2.294501, "overwrite": "ask"},
+        )
+        self.assertEqual(status, 409)
+        self.assertTrue(confirm["need_confirm"])
+        self.assertAlmostEqual(read_info(path).lat, -33.86882, places=5)
+
+        status, skipped = self.request(
+            "/api/write",
+            {"ids": ["frame.jpg"], "lat": 48.85826, "lon": 2.294501, "overwrite": "skip"},
+        )
+        self.assertEqual(status, 200, skipped)
+        self.assertEqual(skipped["written"], [])
+        self.assertAlmostEqual(read_info(path).lat, -33.86882, places=5)
+
+        status, forced = self.request(
+            "/api/write",
+            {"ids": ["frame.jpg"], "lat": 48.85826, "lon": 2.294501, "city": "Paris", "overwrite": "overwrite"},
+        )
+        self.assertEqual(status, 200, forced)
+        self.assertEqual(forced["written"], ["frame.jpg"])
+        self.assertAlmostEqual(read_info(path).lat, 48.85826, places=5)
+        self.assertEqual(read_info(path).city, "Paris")
+        self.assertEqual(len(list(Path(self.tmp.name, "backups").rglob("frame.jpg"))), 1)
+
+    def test_settings_do_not_echo_the_api_key(self):
+        status, saved = self.request(
+            "/api/settings",
+            {"immich_url": "http://immich.local:2283", "immich_api_key": "secret-key"},
+        )
+        self.assertEqual(status, 200)
+        self.assertNotIn("secret-key", json.dumps(saved))
+        self.assertTrue(saved["has_api_key"])
+        status, read = self.request("/api/settings")
+        self.assertEqual(status, 200)
+        self.assertNotIn("immich_api_key", read)
+        self.assertTrue(read["immich_configured"])
+
+    def test_path_escape_is_rejected(self):
+        folder = Path(self.tmp.name) / "photos"
+        folder.mkdir()
+        self.request("/api/open", {"path": str(folder)})
+        status, payload = self.request("/api/write", {"ids": ["../secret.jpg"], "lat": 1, "lon": 2})
+        self.assertEqual(status, 400)
+        self.assertIn("outside", payload["error"])
+
+    def test_missing_token_is_rejected(self):
+        status, payload = self.request("/api/photos", token=False)
+        self.assertEqual(status, 401)
+        self.assertIn("error", payload)
+
+
+if __name__ == "__main__":
+    unittest.main()

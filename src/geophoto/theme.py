@@ -1,0 +1,136 @@
+"""Colors and font from the active Omarchy theme.
+
+Omarchy keeps the palette in colors.toml (background, foreground, accent).
+When that file is not on this machine, the Everforest palette is the fallback
+so the window is still the theme this desktop uses, not a phosphor HUD.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import tomllib
+from pathlib import Path
+
+EVERFOREST = {
+    "background": "#2d353b",
+    "foreground": "#d3c6aa",
+    "accent": "#7fbbb3",
+    "muted": "#859289",
+    "red": "#e67e80",
+    "selection": "#3d484d",
+    "lighter_background": "#343f44",
+    "dark_background": "#232a2e",
+    "mode": "dark",
+}
+
+DEFAULT_FONT = "JetBrainsMono Nerd Font"
+
+
+def find_colors_path() -> Path | None:
+    override = os.environ.get("GEOPHOTO_COLORS")
+    if override:
+        path = Path(override).expanduser()
+        return path if path.is_file() else None
+    bases = [
+        Path.home() / ".config" / "omarchy",
+        Path.home() / ".local" / "share" / "omarchy",
+    ]
+    found: list[Path] = []
+    for base in bases:
+        if not base.is_dir():
+            continue
+        for path in base.rglob("colors.toml"):
+            if path.is_file():
+                found.append(path)
+    if not found:
+        return None
+    found.sort(key=lambda path: (0 if "current" in path.parts else 1, len(path.parts), str(path)))
+    return found[0]
+
+
+def load_palette() -> dict[str, str]:
+    palette = dict(EVERFOREST)
+    path = find_colors_path()
+    if path is None:
+        palette["source"] = ""
+        return palette
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        palette["source"] = ""
+        return palette
+    flat = _flatten(data)
+    for key, value in flat.items():
+        if isinstance(value, str) and value.strip():
+            palette[key] = value.strip().strip('"').strip("'")
+    for required in ("background", "foreground", "accent"):
+        if required not in flat:
+            palette[required] = EVERFOREST[required]
+    palette["source"] = str(path)
+    return palette
+
+
+def find_font() -> str:
+    """Use the Omarchy font when that config exists, otherwise JetBrainsMono Nerd Font."""
+    omarchy = Path.home() / ".config" / "omarchy"
+    if not omarchy.is_dir():
+        return DEFAULT_FONT
+    candidates = []
+    for path in omarchy.rglob("*"):
+        if not path.is_file() or "font" not in path.name.lower():
+            continue
+        try:
+            if path.stat().st_size > 8000:
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "current" in path.parts:
+            candidates.insert(0, text)
+        else:
+            candidates.append(text)
+    for text in candidates:
+        match = re.search(r'(?i)(?:family|name|font)\s*=\s*"([^"]+)"', text)
+        if match:
+            return match.group(1).strip()
+        for line in text.splitlines():
+            stripped = line.strip().strip('"').strip("'")
+            if not stripped or stripped.startswith(("#", "[", ";")):
+                continue
+            if "/" in stripped or len(stripped) > 80:
+                continue
+            return re.sub(r"\s+\d+(?:\.\d+)?$", "", stripped)
+    for relative in (".config/gtk-4.0/settings.ini", ".config/gtk-3.0/settings.ini"):
+        path = Path.home() / relative
+        if not path.is_file():
+            continue
+        match = re.search(r"(?i)gtk-font-name\s*=\s*(.+)", path.read_text(encoding="utf-8", errors="replace"))
+        if match:
+            return re.sub(r"\s+\d+(?:\.\d+)?$", "", match.group(1).strip())
+    hypr = Path.home() / ".config" / "hypr" / "hyprland.conf"
+    if hypr.is_file():
+        match = re.search(
+            r"(?i)font[_-]?family\s*=\s*([^\n#]+)",
+            hypr.read_text(encoding="utf-8", errors="replace"),
+        )
+        if match:
+            return match.group(1).strip().strip('"')
+    return DEFAULT_FONT
+
+
+def theme_payload() -> dict[str, str]:
+    palette = load_palette()
+    palette["font"] = find_font()
+    return palette
+
+
+def _flatten(data: dict, prefix: str = "") -> dict:
+    flat: dict = {}
+    for key, value in data.items():
+        name = str(key)
+        if isinstance(value, dict):
+            flat.update(_flatten(value, name))
+        else:
+            flat[name] = value
+    return flat

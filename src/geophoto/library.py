@@ -1,0 +1,256 @@
+"""A folder of photos, including subfolders, with metadata filled in behind the list."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import subprocess
+import threading
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+from geophoto.metadata import GeoInfo, exiftool_bin, is_photo, read_many
+
+_SKIP_NAMES = {".geophoto-backup", ".geophoto"}
+
+
+def cache_dir() -> Path:
+    override = os.environ.get("GEOPHOTO_CACHE_DIR")
+    if override:
+        return Path(override)
+    return Path.home() / ".cache" / "geophoto" / "thumbs"
+
+
+class Library:
+    def __init__(self) -> None:
+        self.folder: Path | None = None
+        self.scanning = False
+        self.error: str | None = None
+        self._photos: dict[str, dict] = {}
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._revision = 0
+
+    def open_folder(self, folder: Path) -> None:
+        folder = folder.expanduser().resolve()
+        if not folder.is_dir():
+            raise ValueError(f"{folder} is not a folder.")
+        with self._lock:
+            self._generation += 1
+            generation = self._generation
+            self.folder = folder
+            self._photos = {}
+            self.scanning = True
+            self.error = None
+        thread = threading.Thread(target=self._scan, args=(folder, generation), daemon=True)
+        thread.start()
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            photos = list(self._photos.values())
+            folder = str(self.folder) if self.folder else ""
+            scanning = self.scanning
+            error = self.error
+        photos.sort(key=lambda photo: (photo.get("date") or "9999-99-99", photo["rel"].lower()))
+        return {"folder": folder, "scanning": scanning, "error": error, "photos": photos}
+
+    def resolve(self, rel: str) -> Path:
+        with self._lock:
+            folder = self.folder
+        if folder is None:
+            raise ValueError("Open a folder first.")
+        rel = rel.replace("\\", "/").lstrip("/")
+        if not rel or ".." in Path(rel).parts:
+            raise ValueError("That file is outside the open folder.")
+        path = (folder / rel).resolve()
+        root = folder.resolve()
+        if path != root and root not in path.parents:
+            raise ValueError("That file is outside the open folder.")
+        if not path.is_file() or not is_photo(path):
+            raise ValueError("That file is not a photo in this folder.")
+        return path
+
+    def photo(self, rel: str) -> dict | None:
+        with self._lock:
+            return self._photos.get(rel)
+
+    def update_info(self, rel: str, info: GeoInfo) -> None:
+        with self._lock:
+            current = self._photos.get(rel)
+            if current is None:
+                return
+            self._revision += 1
+            current.update(_public_fields(info))
+            current["meta"] = True
+            current["revision"] = self._revision
+
+    def thumbnail(self, rel: str) -> bytes:
+        path = self.resolve(rel)
+        stat = path.stat()
+        digest = hashlib.sha256(f"{path}:{stat.st_mtime_ns}:{stat.st_size}".encode()).hexdigest()
+        cached = cache_dir() / f"{digest}.jpg"
+        if cached.is_file():
+            return cached.read_bytes()
+        image = _make_thumb(path)
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        temporary = cached.with_suffix(".jpg.partial")
+        temporary.write_bytes(image)
+        os.replace(temporary, cached)
+        return image
+
+    def _scan(self, folder: Path, generation: int) -> None:
+        try:
+            paths = list(_iter_photos(folder))
+            with self._lock:
+                if generation != self._generation:
+                    return
+                self._photos = {path.relative_to(folder).as_posix(): _stub(folder, path) for path in paths}
+            for start in range(0, len(paths), 40):
+                chunk = paths[start : start + 40]
+                with self._lock:
+                    if generation != self._generation:
+                        return
+                    revision = self._revision
+                infos = read_many(chunk)
+                with self._lock:
+                    if generation != self._generation:
+                        return
+                    for path in chunk:
+                        rel = path.relative_to(folder).as_posix()
+                        current = self._photos.get(rel)
+                        if current is None or current.get("revision", 0) != revision:
+                            continue
+                        info = infos.get(str(path), GeoInfo())
+                        current.update(_public_fields(info))
+                        current["meta"] = True
+        except Exception as exc:
+            with self._lock:
+                if generation == self._generation:
+                    self.error = str(exc)
+        finally:
+            with self._lock:
+                if generation == self._generation:
+                    self.scanning = False
+
+
+def _iter_photos(folder: Path):
+    for directory, dirnames, filenames in os.walk(folder):
+        dirnames[:] = sorted(name for name in dirnames if not name.startswith(".") and name not in _SKIP_NAMES)
+        for name in sorted(filenames):
+            if name.startswith("."):
+                continue
+            path = Path(directory) / name
+            if is_photo(path):
+                yield path
+
+
+def _stub(folder: Path, path: Path) -> dict:
+    rel = path.relative_to(folder).as_posix()
+    return {
+        "id": rel,
+        "rel": rel,
+        "name": path.name,
+        "kind": _kind(path),
+        "meta": False,
+        "revision": 0,
+        "has_gps": False,
+        "lat": None,
+        "lon": None,
+        "altitude": None,
+        "heading": None,
+        "heading_ref": None,
+        "city": "",
+        "state": "",
+        "country": "",
+        "country_code": "",
+        "sublocation": "",
+        "taken": None,
+        "date": None,
+    }
+
+
+def _public_fields(info: GeoInfo) -> dict:
+    return {
+        "has_gps": info.has_gps,
+        "lat": info.lat,
+        "lon": info.lon,
+        "altitude": info.altitude,
+        "heading": info.heading,
+        "heading_ref": info.heading_ref,
+        "city": info.city,
+        "state": info.state,
+        "country": info.country,
+        "country_code": info.country_code,
+        "sublocation": info.sublocation,
+        "taken": info.taken,
+        "date": info.date,
+    }
+
+
+def _kind(path: Path) -> str:
+    from geophoto.metadata import classify
+
+    try:
+        return classify(path)
+    except Exception:
+        return "image"
+
+
+def _make_thumb(path: Path) -> bytes:
+    raw = _open_image(path)
+    if raw is None:
+        preview = _exif_preview(path)
+        if preview:
+            raw = _open_image_bytes(preview)
+    if raw is None:
+        return _placeholder()
+    raw = ImageOps.exif_transpose(raw)
+    raw.thumbnail((256, 256))
+    frame = raw.convert("RGB")
+    buffer = io.BytesIO()
+    frame.save(buffer, "JPEG", quality=80)
+    return buffer.getvalue()
+
+
+def _open_image(path: Path) -> Image.Image | None:
+    try:
+        with Image.open(path) as image:
+            image.load()
+            return image.copy()
+    except Exception:
+        return None
+
+
+def _open_image_bytes(data: bytes) -> Image.Image | None:
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            image.load()
+            return image.copy()
+    except Exception:
+        return None
+
+
+def _exif_preview(path: Path) -> bytes | None:
+    binary = exiftool_bin()
+    for tag in ("-PreviewImage", "-JpgFromRaw", "-ThumbnailImage"):
+        try:
+            completed = subprocess.run(
+                [binary, "-b", "-m", tag, str(path)],
+                capture_output=True,
+                timeout=20,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if completed.returncode == 0 and completed.stdout.startswith(b"\xff\xd8"):
+            return completed.stdout
+    return None
+
+
+def _placeholder() -> bytes:
+    image = Image.new("RGB", (64, 48), (61, 72, 77))
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=70)
+    return buffer.getvalue()
