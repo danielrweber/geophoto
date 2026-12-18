@@ -13,7 +13,7 @@ from unittest import mock
 from PIL import Image
 
 from geophoto.geocode import Hit, LookupResult
-from geophoto.metadata import read_info
+from geophoto.metadata import MetadataError, read_info
 from geophoto.server import serve
 
 
@@ -212,6 +212,33 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(payload["written"], [])
         self.assertIn("Nothing written.", payload["message"])
         self.assertNotIn("Immich", payload["message"])
+
+    def test_a_failed_reread_does_not_hide_a_successful_write(self):
+        folder = Path(self.tmp.name) / "reread"
+        folder.mkdir()
+        path = folder / "frame.jpg"
+        Image.new("RGB", (12, 8), (4, 5, 6)).save(path, "JPEG", quality=85)
+        self.request("/api/open", {"path": str(folder)})
+        real = read_info
+        calls = {"n": 0}
+
+        def flaky(paths):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                raise MetadataError("reread failed")
+            from geophoto.metadata import read_many as real_read
+
+            return real_read(paths)
+
+        with mock.patch("geophoto.server.read_many", side_effect=flaky):
+            status, payload = self.request(
+                "/api/write",
+                {"ids": ["frame.jpg"], "lat": 8, "lon": 9, "city": "Saved", "overwrite": "ask"},
+            )
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["written"], ["frame.jpg"])
+        self.assertIn("could not reread", payload["message"])
+        self.assertEqual(real(path).city, "Saved")
 
 
 if __name__ == "__main__":

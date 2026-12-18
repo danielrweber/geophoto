@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from geophoto.metadata import GeoInfo, exiftool_bin, is_photo, read_many
+from geophoto.metadata import GeoInfo, MetadataError, exiftool_bin, is_photo, read_many
 
 _SKIP_NAMES = {".geophoto-backup", ".geophoto"}
 
@@ -85,6 +85,7 @@ class Library:
             self._revision += 1
             current.update(_public_fields(info))
             current["meta"] = True
+            current["read_error"] = ""
             current["revision"] = self._revision
 
     def thumbnail(self, rel: str) -> bytes:
@@ -122,7 +123,21 @@ class Library:
                         current = self._photos.get(rel)
                         if current is not None:
                             revisions[rel] = current.get("revision", 0)
-                infos = read_many(chunk)
+                try:
+                    infos = read_many(chunk)
+                except MetadataError as exc:
+                    with self._lock:
+                        if generation != self._generation:
+                            return
+                        self.error = str(exc)
+                        for path in chunk:
+                            rel = path.relative_to(folder).as_posix()
+                            current = self._photos.get(rel)
+                            if current is None or current.get("revision", 0) != revisions.get(rel):
+                                continue
+                            current["meta"] = True
+                            current["read_error"] = "Could not read metadata."
+                    continue
                 with self._lock:
                     if generation != self._generation:
                         return
@@ -135,9 +150,12 @@ class Library:
                         if info is None:
                             info = infos.get(str(path.resolve()))
                         if info is None:
+                            current["meta"] = True
+                            current["read_error"] = "Could not read metadata."
                             continue
                         current.update(_public_fields(info))
                         current["meta"] = True
+                        current["read_error"] = ""
         except Exception as exc:
             with self._lock:
                 if generation == self._generation:
@@ -167,6 +185,7 @@ def _stub(folder: Path, path: Path) -> dict:
         "name": path.name,
         "kind": _kind(path),
         "meta": False,
+        "read_error": "",
         "revision": 0,
         "has_gps": False,
         "lat": None,

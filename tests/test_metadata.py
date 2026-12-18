@@ -130,6 +130,22 @@ class MetadataTests(unittest.TestCase):
             info = read_info(jpeg)
             self.assertAlmostEqual(info.lat, 10, places=5)
             self.assertEqual(info.city, "Embedded")
+            write_geo(jpeg, GeoUpdate(city=""))
+            self.assertEqual(read_info(jpeg).city, "")
+
+    def test_raw_city_edit_keeps_a_magnetic_heading(self):
+        with TemporaryDirectory() as temporary:
+            raw = Path(temporary) / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            write_geo(
+                raw,
+                GeoUpdate(lat=1, lon=2, heading=90, write_heading=True, heading_ref="M", city="First"),
+            )
+            write_geo(raw, GeoUpdate(city="Later"))
+            info = read_info(raw)
+            self.assertEqual(info.city, "Later")
+            self.assertAlmostEqual(info.heading, 90, places=2)
+            self.assertTrue(str(info.heading_ref).upper().startswith("M"))
 
     def test_raw_clear_and_partial_edit_keep_the_sidecar_complete(self):
         with TemporaryDirectory() as temporary:

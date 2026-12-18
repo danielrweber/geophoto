@@ -12,6 +12,7 @@ let pendingWrite = null;
 let searchMarker = null;
 let photoLayer = null;
 let fitted = false;
+let openFolder = "";
 let tokenQuery = encodeURIComponent(TOKEN);
 
 const map = L.map("map", { zoomControl: true, worldCopyJump: true }).setView([20, 0], 2);
@@ -151,7 +152,11 @@ async function browse() {
     }
     if (data.cancelled || !data.path) return;
     document.getElementById("path").value = data.path;
-    await refreshPhotos(true);
+    selected.clear();
+    anchor = null;
+    openFolder = "";
+    fitted = false;
+    await refreshPhotos(true, false);
     setStatus(`Opened ${data.path}.`);
   } catch (error) {
     setStatus(error.message);
@@ -163,16 +168,25 @@ async function loadPath(path) {
   if (!folder) return;
   try {
     await api("/api/open", { path: folder });
+    selected.clear();
+    anchor = null;
+    openFolder = "";
     fitted = false;
-    await refreshPhotos(true);
+    await refreshPhotos(true, false);
     setStatus(`Opened ${folder}.`);
   } catch (error) {
     setStatus(error.message);
   }
 }
 
-async function refreshPhotos(schedule) {
+async function refreshPhotos(schedule, keepDirty) {
   const { data } = await api("/api/photos");
+  if ((data.folder || "") !== openFolder) {
+    openFolder = data.folder || "";
+    selected.clear();
+    anchor = null;
+    keepDirty = false;
+  }
   photos.clear();
   order = [];
   for (const photo of data.photos || []) {
@@ -197,11 +211,11 @@ async function refreshPhotos(schedule) {
     map.fitBounds(bounds, { padding: [36, 36], maxZoom: 12 });
     fitted = true;
   }
-  fillPanel(true);
+  fillPanel(Boolean(keepDirty));
   if (data.error) setStatus(data.error);
   if (schedule || scanning) {
     window.clearTimeout(pollTimer);
-    pollTimer = window.setTimeout(() => refreshPhotos(false), scanning ? 700 : 4000);
+    pollTimer = window.setTimeout(() => refreshPhotos(false, true), scanning ? 700 : 4000);
   }
 }
 
@@ -211,7 +225,7 @@ function visibleIds() {
   const missingOnly = document.getElementById("missing").checked;
   return order.filter((id) => {
     const photo = photos.get(id);
-    if (missingOnly && (!photo.meta || photo.has_gps)) return false;
+    if (missingOnly && (!photo.meta || photo.read_error || photo.has_gps)) return false;
     if (from && (!photo.date || photo.date < from)) return false;
     if (to && (!photo.date || photo.date > to)) return false;
     return true;
@@ -273,6 +287,7 @@ function rowFor(id, ids) {
   sub.append(dot);
   const bits = [];
   if (!photo.meta) bits.push("reading…");
+  else if (photo.read_error) bits.push("unreadable");
   else if (photo.date) bits.push(photo.date);
   else bits.push("no date");
   if (photo.kind && photo.kind !== "jpeg") bits.push(photo.kind.toUpperCase());

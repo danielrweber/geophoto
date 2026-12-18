@@ -91,6 +91,7 @@ class GeoUpdate:
     write_altitude: bool = False
     clear_altitude: bool = False
     heading: float | None = None
+    heading_ref: str | None = None
     write_heading: bool = False
     clear_heading: bool = False
     city: str | None = None
@@ -190,8 +191,8 @@ def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
 
     Raw files with IMG_0001.DNG.xmp use that sidecar as the location record,
     including cleared fields. An older IMG_0001.xmp only fills fields it
-    actually has. Other photos keep their embedded values; a same-named
-    sidecar can only fill blanks, so a later embedded write stays visible.
+    actually has. JPEG and other embedded photos ignore sidecars, so a clear
+    is not filled back in from a leftover file.
     """
     require_exiftool()
     unique: list[Path] = []
@@ -203,9 +204,10 @@ def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
             continue
         seen.add(key)
         unique.append(path)
-        sidecar = read_sidecar_path(path)
-        if sidecar is not None:
-            sidecars[key] = sidecar
+        if classify(path) == "raw":
+            sidecar = read_sidecar_path(path)
+            if sidecar is not None:
+                sidecars[key] = sidecar
     to_read = list(unique)
     for sidecar in sidecars.values():
         to_read.append(sidecar)
@@ -221,12 +223,10 @@ def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
             extra = _tags_for(raw, sidecar)
             if extra is not None:
                 over = _info_from_tags(extra)
-                if classify(path) == "raw" and sidecar == sidecar_path(path):
+                if sidecar == sidecar_path(path):
                     info = _prefer_sidecar(info, over)
-                elif classify(path) == "raw":
-                    info = _overlay_sidecar(info, over)
                 else:
-                    info = _fill_gaps(info, over)
+                    info = _overlay_sidecar(info, over)
         out[str(path)] = info
         out[str(path.resolve())] = info
     return out
@@ -326,11 +326,12 @@ def _embed_args(update: GeoUpdate, *, iptc: bool) -> list[str]:
         ]
     elif update.write_heading and update.heading is not None:
         heading = 0.0 if update.heading == 360 else update.heading
+        ref = _direction_ref(update)
         args += [
             f"-GPSImgDirection={heading:.4f}",
-            "-GPSImgDirectionRef=T",
+            f"-GPSImgDirectionRef={ref}",
             f"-XMP-exif:GPSImgDirection={heading:.4f}",
-            "-XMP-exif:GPSImgDirectionRef=T",
+            f"-XMP-exif:GPSImgDirectionRef={ref}",
         ]
     place_args, wrote_iptc = _place_args(update, iptc=iptc)
     args += place_args
@@ -359,9 +360,10 @@ def _xmp_args(update: GeoUpdate) -> list[str]:
         args += ["-XMP-exif:GPSImgDirection=", "-XMP-exif:GPSImgDirectionRef="]
     elif update.write_heading and update.heading is not None:
         heading = 0.0 if update.heading == 360 else update.heading
+        ref = _direction_ref(update)
         args += [
             f"-XMP-exif:GPSImgDirection={heading:.4f}",
-            "-XMP-exif:GPSImgDirectionRef=T",
+            f"-XMP-exif:GPSImgDirectionRef={ref}",
         ]
     place_args, _wrote = _place_args(update, iptc=False)
     args += place_args
@@ -660,9 +662,11 @@ def _complete_raw_update(path: Path, update: GeoUpdate) -> GeoUpdate:
         merged.clear_heading = True
     elif update.write_heading and update.heading is not None:
         merged.heading = update.heading
+        merged.heading_ref = update.heading_ref or "T"
         merged.write_heading = True
     elif current.heading is not None:
         merged.heading = current.heading
+        merged.heading_ref = current.heading_ref or "T"
         merged.write_heading = True
     for field in ("city", "state", "country", "country_code", "sublocation"):
         incoming = getattr(update, field)
@@ -685,23 +689,10 @@ def _prefer_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
     return base
 
 
-def _fill_gaps(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
-    """Use a sidecar only where the photo itself has no value."""
-    if not base.has_gps and sidecar.has_gps:
-        base.lat = sidecar.lat
-        base.lon = sidecar.lon
-    if base.altitude is None and sidecar.altitude is not None:
-        base.altitude = sidecar.altitude
-    if base.heading is None and sidecar.heading is not None:
-        base.heading = sidecar.heading
-        base.heading_ref = sidecar.heading_ref
-    for field in ("city", "state", "country", "country_code", "sublocation"):
-        if not getattr(base, field) and getattr(sidecar, field):
-            setattr(base, field, getattr(sidecar, field))
-    if not base.taken and sidecar.taken:
-        base.taken = sidecar.taken
-        base.date = sidecar.date
-    return base
+def _direction_ref(update: GeoUpdate) -> str:
+    """A heading the user types is true north. A copied heading keeps its ref."""
+    ref = (update.heading_ref or "T").strip().upper()
+    return "M" if ref.startswith("M") else "T"
 
 
 def _overlay_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
