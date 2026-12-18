@@ -7,6 +7,7 @@ import io
 import os
 import subprocess
 import threading
+import uuid
 from pathlib import Path
 
 from PIL import Image, ImageOps
@@ -95,9 +96,12 @@ class Library:
             return cached.read_bytes()
         image = _make_thumb(path)
         cached.parent.mkdir(parents=True, exist_ok=True)
-        temporary = cached.with_suffix(".jpg.partial")
-        temporary.write_bytes(image)
-        os.replace(temporary, cached)
+        temporary = cached.with_name(f"{cached.stem}.{uuid.uuid4().hex}.partial")
+        try:
+            temporary.write_bytes(image)
+            os.replace(temporary, cached)
+        finally:
+            temporary.unlink(missing_ok=True)
         return image
 
     def _scan(self, folder: Path, generation: int) -> None:
@@ -112,7 +116,12 @@ class Library:
                 with self._lock:
                     if generation != self._generation:
                         return
-                    revision = self._revision
+                    revisions = {}
+                    for path in chunk:
+                        rel = path.relative_to(folder).as_posix()
+                        current = self._photos.get(rel)
+                        if current is not None:
+                            revisions[rel] = current.get("revision", 0)
                 infos = read_many(chunk)
                 with self._lock:
                     if generation != self._generation:
@@ -120,9 +129,13 @@ class Library:
                     for path in chunk:
                         rel = path.relative_to(folder).as_posix()
                         current = self._photos.get(rel)
-                        if current is None or current.get("revision", 0) != revision:
+                        if current is None or current.get("revision", 0) != revisions.get(rel):
                             continue
-                        info = infos.get(str(path), GeoInfo())
+                        info = infos.get(str(path))
+                        if info is None:
+                            info = infos.get(str(path.resolve()))
+                        if info is None:
+                            continue
                         current.update(_public_fields(info))
                         current["meta"] = True
         except Exception as exc:

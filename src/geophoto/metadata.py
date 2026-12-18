@@ -163,9 +163,16 @@ def sidecar_path(path: Path) -> Path:
 
 
 def read_sidecar_path(path: Path) -> Path | None:
+    """Prefer IMG_0001.DNG.xmp. Fall back to IMG_0001.xmp only for raw files.
+
+    A JPEG must not read IMG_0001.xmp, because that file can belong to a raw
+    with the same stem.
+    """
     preferred = sidecar_path(path)
     if preferred.is_file():
         return preferred
+    if classify(path) != "raw":
+        return None
     fallback = path.with_suffix(".xmp")
     if fallback != preferred and fallback.is_file():
         return fallback
@@ -179,7 +186,13 @@ def read_info(path: Path) -> GeoInfo:
 
 
 def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
-    """Read embedded metadata, then let a sidecar override it."""
+    """Read embedded metadata. A missing file is omitted, not treated as empty.
+
+    Raw files with IMG_0001.DNG.xmp use that sidecar as the location record,
+    including cleared fields. An older IMG_0001.xmp only fills fields it
+    actually has. Other photos keep their embedded values; a same-named
+    sidecar can only fill blanks, so a later embedded write stays visible.
+    """
     require_exiftool()
     unique: list[Path] = []
     seen: set[str] = set()
@@ -199,26 +212,39 @@ def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
     raw = _exif_batch(to_read) if to_read else {}
     out: dict[str, GeoInfo] = {}
     for path in unique:
-        info = _info_from_tags(raw.get(str(path), {}))
+        tags = _tags_for(raw, path)
+        if tags is None:
+            continue
+        info = _info_from_tags(tags)
         sidecar = sidecars.get(str(path))
         if sidecar is not None:
-            over = _info_from_tags(raw.get(str(sidecar), {}))
-            info = _overlay_sidecar(info, over)
+            extra = _tags_for(raw, sidecar)
+            if extra is not None:
+                over = _info_from_tags(extra)
+                if classify(path) == "raw" and sidecar == sidecar_path(path):
+                    info = _prefer_sidecar(info, over)
+                elif classify(path) == "raw":
+                    info = _overlay_sidecar(info, over)
+                else:
+                    info = _fill_gaps(info, over)
         out[str(path)] = info
+        out[str(path.resolve())] = info
     return out
 
 
-def write_geo(path: Path, update: GeoUpdate) -> str | None:
-    """Write location metadata. Returns a warning, if there is one.
+def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
+    """Write location metadata. Returns whether anything was written, and a warning.
 
-    Raw bytes are not opened for writing. The return value is a note such as
-    an old ExifTool on HEIC, or None.
+    Raw bytes are not opened for writing. The warning is a note such as an old
+    ExifTool on HEIC. A raw sidecar is written as a complete location record so
+    a later heading-only edit does not drop coordinates already stored beside the file.
     """
     require_exiftool()
     _validate(update)
     kind = classify(path)
     warning = None
     if kind == "raw":
+        update = _complete_raw_update(path, update)
         target = sidecar_path(path)
         args = _xmp_args(update)
     else:
@@ -232,7 +258,7 @@ def write_geo(path: Path, update: GeoUpdate) -> str | None:
                     "iPhone motion photos are safer with ExifTool 13.49 or newer."
                 )
     if not args:
-        return warning
+        return False, warning
     _run_exiftool(
         [
             "-overwrite_original",
@@ -245,7 +271,7 @@ def write_geo(path: Path, update: GeoUpdate) -> str | None:
             str(target),
         ]
     )
-    return warning
+    return True, warning
 
 
 def _validate(update: GeoUpdate) -> None:
@@ -397,9 +423,10 @@ def _run_exiftool(args: list[str]) -> subprocess.CompletedProcess[str]:
         detail = (completed.stderr or completed.stdout or "exiftool failed").strip()
         raise MetadataError(detail)
     output = completed.stdout or ""
-    created_or_updated = re.search(r"\b[1-9]\d* image files (?:updated|created)", output)
+    updated = re.search(r"\b[1-9]\d* image files (?:updated|created)", output)
     wrote_nothing = re.search(r"\b0 image files (?:updated|created)", output)
-    if wrote_nothing and not created_or_updated:
+    unchanged = "image files unchanged" in output
+    if wrote_nothing and not updated and not unchanged:
         raise MetadataError(output.strip() or "ExifTool did not update the file.")
     return completed
 
@@ -461,11 +488,14 @@ def _exif_batch(paths: list[Path]) -> dict[str, dict]:
             check=False,
         )
         if not completed.stdout.strip():
+            if completed.returncode != 0:
+                detail = (completed.stderr or "ExifTool could not read the files.").strip()
+                raise MetadataError(detail)
             continue
         try:
             payload = json.loads(completed.stdout)
-        except json.JSONDecodeError:
-            continue
+        except json.JSONDecodeError as exc:
+            raise MetadataError("ExifTool returned unreadable metadata.") from exc
         if isinstance(payload, dict):
             payload = [payload]
         for item in payload:
@@ -594,6 +624,84 @@ def _info_from_tags(data: dict) -> GeoInfo:
         taken=taken,
         date=date,
     )
+
+
+def _tags_for(raw: dict[str, dict], path: Path) -> dict | None:
+    for key in (str(path), str(path.resolve())):
+        if key in raw:
+            return raw[key]
+    return None
+
+
+def _complete_raw_update(path: Path, update: GeoUpdate) -> GeoUpdate:
+    """Copy the current location into a sidecar update, then apply the edit.
+
+    The preferred sidecar replaces embedded location data on the next read, so
+    it has to carry coordinates that still live only in an older sidecar or in
+    the raw file.
+    """
+    current = read_info(path) if path.exists() or read_sidecar_path(path) else GeoInfo()
+    merged = GeoUpdate()
+    if update.writes_gps:
+        merged.lat = update.lat
+        merged.lon = update.lon
+    elif current.has_gps:
+        merged.lat = current.lat
+        merged.lon = current.lon
+    if update.clear_altitude:
+        merged.clear_altitude = True
+    elif update.write_altitude and update.altitude is not None:
+        merged.altitude = update.altitude
+        merged.write_altitude = True
+    elif current.altitude is not None:
+        merged.altitude = current.altitude
+        merged.write_altitude = True
+    if update.clear_heading:
+        merged.clear_heading = True
+    elif update.write_heading and update.heading is not None:
+        merged.heading = update.heading
+        merged.write_heading = True
+    elif current.heading is not None:
+        merged.heading = current.heading
+        merged.write_heading = True
+    for field in ("city", "state", "country", "country_code", "sublocation"):
+        incoming = getattr(update, field)
+        setattr(merged, field, incoming if incoming is not None else getattr(current, field))
+    return merged
+
+
+def _prefer_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
+    """The preferred sidecar is the location record, including empty fields."""
+    base.lat = sidecar.lat
+    base.lon = sidecar.lon
+    base.altitude = sidecar.altitude
+    base.heading = sidecar.heading
+    base.heading_ref = sidecar.heading_ref
+    for field in ("city", "state", "country", "country_code", "sublocation"):
+        setattr(base, field, getattr(sidecar, field) or "")
+    if sidecar.taken:
+        base.taken = sidecar.taken
+        base.date = sidecar.date
+    return base
+
+
+def _fill_gaps(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
+    """Use a sidecar only where the photo itself has no value."""
+    if not base.has_gps and sidecar.has_gps:
+        base.lat = sidecar.lat
+        base.lon = sidecar.lon
+    if base.altitude is None and sidecar.altitude is not None:
+        base.altitude = sidecar.altitude
+    if base.heading is None and sidecar.heading is not None:
+        base.heading = sidecar.heading
+        base.heading_ref = sidecar.heading_ref
+    for field in ("city", "state", "country", "country_code", "sublocation"):
+        if not getattr(base, field) and getattr(sidecar, field):
+            setattr(base, field, getattr(sidecar, field))
+    if not base.taken and sidecar.taken:
+        base.taken = sidecar.taken
+        base.date = sidecar.date
+    return base
 
 
 def _overlay_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:

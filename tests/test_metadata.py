@@ -18,7 +18,7 @@ class MetadataTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / "frame.jpg"
             _jpeg(path)
-            warning = write_geo(
+            changed, warning = write_geo(
                 path,
                 GeoUpdate(
                     lat=-33.868820,
@@ -34,6 +34,7 @@ class MetadataTests(unittest.TestCase):
                     sublocation="Cerro Alegre",
                 ),
             )
+            self.assertTrue(changed)
             self.assertIsNone(warning)
             info = read_info(path)
             self.assertAlmostEqual(info.lat, -33.868820, places=5)
@@ -93,10 +94,63 @@ class MetadataTests(unittest.TestCase):
             path = Path(temporary) / "frame.jpg"
             _jpeg(path)
             write_geo(path, GeoUpdate(lat=10, lon=20, heading=90, write_heading=True))
-            write_geo(path, GeoUpdate(clear_heading=True))
+            changed, _warning = write_geo(path, GeoUpdate(clear_heading=True))
+            self.assertTrue(changed)
             info = read_info(path)
             self.assertIsNone(info.heading)
             self.assertAlmostEqual(info.lat, 10, places=5)
+            again, _warning = write_geo(path, GeoUpdate(clear_heading=True))
+            self.assertTrue(again)
+
+    def test_jpeg_does_not_read_a_raw_sidecar_with_the_same_stem(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            jpeg = folder / "IMG_0001.JPG"
+            _jpeg(jpeg)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            write_geo(raw, GeoUpdate(lat=13.7, lon=-89.2, city="San Salvador"))
+            shared = folder / "IMG_0001.xmp"
+            shared.write_text(sidecar_path(raw).read_text(encoding="utf-8"), encoding="utf-8")
+            info = read_info(jpeg)
+            self.assertFalse(info.has_gps)
+            self.assertEqual(info.city, "")
+
+    def test_embedded_jpeg_wins_over_a_stale_sidecar(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            jpeg = folder / "frame.jpg"
+            _jpeg(jpeg)
+            write_geo(jpeg, GeoUpdate(lat=10, lon=20, city="Embedded"))
+            stale = sidecar_path(jpeg)
+            raw = folder / "other.dng"
+            raw.write_bytes(b"raw")
+            write_geo(raw, GeoUpdate(lat=1, lon=2, city="Sidecar"))
+            stale.write_text(sidecar_path(raw).read_text(encoding="utf-8"), encoding="utf-8")
+            info = read_info(jpeg)
+            self.assertAlmostEqual(info.lat, 10, places=5)
+            self.assertEqual(info.city, "Embedded")
+
+    def test_raw_clear_and_partial_edit_keep_the_sidecar_complete(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            legacy = folder / "IMG_0001.xmp"
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(lat=40.7, lon=-74.0, city="New York", altitude=10, write_altitude=True))
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            write_geo(raw, GeoUpdate(heading=180, write_heading=True))
+            info = read_info(raw)
+            self.assertAlmostEqual(info.lat, 40.7, places=4)
+            self.assertAlmostEqual(info.heading, 180, places=2)
+            self.assertEqual(info.city, "New York")
+            write_geo(raw, GeoUpdate(city="", sublocation=""))
+            cleared = read_info(raw)
+            self.assertEqual(cleared.city, "")
+            self.assertAlmostEqual(cleared.lat, 40.7, places=4)
+            self.assertAlmostEqual(cleared.heading, 180, places=2)
 
 
 class BackupTests(unittest.TestCase):

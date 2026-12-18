@@ -10,6 +10,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from geophoto.backup import BackupError
 from geophoto.geocode import GeocodeError, lookup
 from geophoto.immich import refresh_paths
 from geophoto.library import Library
@@ -67,6 +68,9 @@ def _handler(state: State):
 
         def _route(self, method: str) -> None:
             try:
+                if not self._local_host():
+                    self._json(403, {"error": "GeoPhoto only accepts requests to localhost."})
+                    return
                 parsed = urllib.parse.urlparse(self.path)
                 path = parsed.path
                 if method == "GET" and path == "/":
@@ -112,6 +116,16 @@ def _handler(state: State):
                 self._json(400, {"error": str(exc)})
             except Exception as exc:
                 self._json(500, {"error": str(exc)})
+
+        def _local_host(self) -> bool:
+            host = (self.headers.get("Host") or "").strip().lower()
+            if host.startswith("[") and "]" in host:
+                host = host[1 : host.index("]")]
+            elif host.count(":") == 1:
+                name, port = host.rsplit(":", 1)
+                if port.isdigit():
+                    host = name
+            return host in {"127.0.0.1", "localhost"}
 
         def _authorized(self, parsed) -> bool:
             supplied = self.headers.get("X-GeoPhoto-Token", "")
@@ -229,8 +243,20 @@ def _handler(state: State):
                     raise ValueError("A photo id was not a string.")
                 resolved.append((rel, state.library.resolve(rel)))
             fresh = read_many([path for _, path in resolved])
+            unread: list[dict] = []
             for rel, path in resolved:
-                photos.append(PhotoRef(id=rel, path=path, info=fresh.get(str(path), GeoInfo())))
+                info = fresh.get(str(path))
+                if info is None:
+                    info = fresh.get(str(path.resolve()))
+                if info is None:
+                    unread.append(
+                        {
+                            "id": rel,
+                            "error": f"Could not read {path.name}, so it was not written.",
+                        }
+                    )
+                    continue
+                photos.append(PhotoRef(id=rel, path=path, info=info))
             plan = plan_writes(photos, update, overwrite)
             if plan.confirm and not plan.ready:
                 self._json(
@@ -242,22 +268,27 @@ def _handler(state: State):
                 )
                 return
             written: list[str] = []
-            failed: list[dict] = []
+            failed: list[dict] = list(unread)
+            unchanged: list[str] = []
             warnings: list[str] = []
             for photo in plan.ready:
                 try:
-                    warning = commit(photo.path, update)
+                    changed, warning = commit(photo.path, update)
                     if warning:
                         warnings.append(f"{photo.path.name}: {warning}")
+                    if not changed:
+                        unchanged.append(photo.id)
+                        continue
                     written.append(photo.id)
-                except (MetadataError, OSError, ValueError) as exc:
+                except (MetadataError, BackupError, OSError, ValueError) as exc:
                     failed.append({"id": photo.id, "error": str(exc)})
             if written:
                 paths = [state.library.resolve(rel) for rel in written]
                 infos = read_many(paths)
                 for rel, path in zip(written, paths):
                     state.library.update_info(rel, infos.get(str(path), GeoInfo()))
-            skipped = [photo.id for photo in photos if photo.id not in written and photo.id not in {item["id"] for item in failed}]
+            handled = set(written) | {item["id"] for item in failed} | set(unchanged)
+            skipped = [photo.id for photo in photos if photo.id not in handled]
             immich_message = ""
             if written:
                 settings = load_settings()

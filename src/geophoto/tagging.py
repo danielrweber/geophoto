@@ -50,7 +50,7 @@ def plan_writes(photos: list[PhotoRef], update: GeoUpdate, overwrite: str) -> Wr
     return WritePlan(ready=clean + confirm, confirm=[])
 
 
-def commit(path: Path, update: GeoUpdate) -> str | None:
+def commit(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
     """Back up the file that will change, then write. A new sidecar has no original to keep."""
     target = sidecar_path(path) if classify(path) == "raw" else path
     if target.is_file():

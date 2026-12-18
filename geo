@@ -17,9 +17,9 @@ VENV="$ROOT/.venv"
 PY="$VENV/bin/python"
 STAMP="$VENV/.requirements.stamp"
 
-# --system-site-packages lets the window import the system gi / GTK typelibs.
-if [ ! -x "$PY" ] || ! "$PY" -c "import gi" >/dev/null 2>&1; then
-  rm -rf "$VENV"
+# Share one environment with the window. geo does not need GTK, so a missing
+# gi module must not delete this environment on every lookup.
+if [ ! -x "$PY" ]; then
   python3 -m venv --system-site-packages "$VENV"
   rm -f "$STAMP"
 fi

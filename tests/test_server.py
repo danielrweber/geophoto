@@ -1,8 +1,10 @@
+import http.client
 import json
 import os
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -143,6 +145,73 @@ class ServerTests(unittest.TestCase):
         status, payload = self.request("/api/photos", token=False)
         self.assertEqual(status, 401)
         self.assertIn("error", payload)
+
+    def test_foreign_host_does_not_receive_the_page(self):
+        parsed = urllib.parse.urlparse(self.url)
+        connection = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=5)
+        connection.request("GET", "/", headers={"Host": "evil.example"})
+        response = connection.getresponse()
+        body = response.read()
+        connection.close()
+        self.assertEqual(response.status, 403)
+        self.assertNotIn(self.token.encode(), body)
+
+    def test_unreadable_metadata_is_not_treated_as_missing_gps(self):
+        folder = Path(self.tmp.name) / "unread"
+        folder.mkdir()
+        path = folder / "frame.jpg"
+        Image.new("RGB", (16, 12), (1, 2, 3)).save(path, "JPEG", quality=85)
+        self.request("/api/open", {"path": str(folder)})
+        self.request("/api/write", {"ids": ["frame.jpg"], "lat": 10, "lon": 20, "city": "Kept", "overwrite": "ask"})
+        before = path.read_bytes()
+        with mock.patch("geophoto.server.read_many", return_value={}):
+            status, payload = self.request(
+                "/api/write",
+                {"ids": ["frame.jpg"], "lat": 1, "lon": 2, "overwrite": "overwrite"},
+            )
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["written"], [])
+        self.assertIn("Could not read", payload["failed"][0]["error"])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(read_info(path).city, "Kept")
+
+    def test_backup_failure_does_not_abort_the_rest(self):
+        from geophoto.backup import BackupError
+
+        folder = Path(self.tmp.name) / "batch"
+        folder.mkdir()
+        for name in ("a.jpg", "b.jpg"):
+            Image.new("RGB", (12, 8), (4, 5, 6)).save(folder / name, "JPEG", quality=85)
+        self.request("/api/open", {"path": str(folder)})
+
+        def fail_second(path):
+            if path.name == "b.jpg":
+                raise BackupError("disk full")
+            return None
+
+        with mock.patch("geophoto.tagging.backup_once", side_effect=fail_second):
+            status, payload = self.request(
+                "/api/write",
+                {"ids": ["a.jpg", "b.jpg"], "lat": 5, "lon": 6, "city": "Batch", "overwrite": "ask"},
+            )
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["written"], ["a.jpg"])
+        self.assertEqual(payload["failed"][0]["id"], "b.jpg")
+        self.assertIn("disk full", payload["failed"][0]["error"])
+        self.assertEqual(read_info(folder / "a.jpg").city, "Batch")
+        self.assertEqual(read_info(folder / "b.jpg").city, "")
+
+    def test_empty_apply_is_not_reported_as_a_write(self):
+        folder = Path(self.tmp.name) / "empty-apply"
+        folder.mkdir()
+        path = folder / "frame.jpg"
+        Image.new("RGB", (12, 8), (4, 5, 6)).save(path, "JPEG", quality=85)
+        self.request("/api/open", {"path": str(folder)})
+        status, payload = self.request("/api/write", {"ids": ["frame.jpg"], "overwrite": "ask"})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["written"], [])
+        self.assertIn("Nothing written.", payload["message"])
+        self.assertNotIn("Immich", payload["message"])
 
 
 if __name__ == "__main__":

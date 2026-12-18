@@ -197,7 +197,7 @@ async function refreshPhotos(schedule) {
     map.fitBounds(bounds, { padding: [36, 36], maxZoom: 12 });
     fitted = true;
   }
-  fillPanel();
+  fillPanel(true);
   if (data.error) setStatus(data.error);
   if (schedule || scanning) {
     window.clearTimeout(pollTimer);
@@ -350,13 +350,14 @@ function refreshMarkerColors() {
   renderMarkers();
 }
 
-function fillPanel() {
+function fillPanel(keepDirty) {
   const items = [...selected].map((id) => photos.get(id)).filter(Boolean);
   document.getElementById("selection-label").textContent = items.length
     ? `${items.length} selected`
     : "Select photos, then drop them on the map or edit the fields and apply.";
   for (const name of [...NUMBER_FIELDS, ...PLACE_FIELDS]) {
     const input = document.getElementById(name);
+    if (keepDirty && input.dataset.dirty === "1") continue;
     const values = items.map((item) => displayValue(item, name));
     const unique = [...new Set(values)];
     input.dataset.dirty = "0";
@@ -447,9 +448,13 @@ async function dropAt(ids, lat, lon) {
     place = { reverse_error: error.message };
   }
   const body = { ids, lat, lon, overwrite: "ask" };
-  if (place.altitude != null) body.altitude = place.altitude;
+  if (place.altitude != null && place.altitude !== "" && !place.elevation_error) {
+    body.altitude = place.altitude;
+  } else {
+    body.clear_altitude = true;
+  }
   for (const key of PLACE_FIELDS) {
-    if (place[key]) body[key] = place[key];
+    body[key] = place.reverse_error ? "" : (place[key] || "");
   }
   const heading = document.getElementById("heading");
   if (heading.dataset.dirty === "1") {

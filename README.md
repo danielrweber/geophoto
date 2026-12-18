@@ -21,7 +21,7 @@ Add `~/bin` to `PATH` if it is not already there (`~/.zshrc` or `~/.bashrc`):
 export PATH="$HOME/bin:$PATH"
 ```
 
-The first run of either command creates `.venv` in this directory, with access to system Python packages so GTK's `gi` module stays visible, and installs the libraries the code imports (`rich`, `prompt_toolkit`, Pillow). Later runs reuse that environment. Delete `.venv` to install it again.
+The first run of either command creates `.venv` in this directory, with access to system Python packages so GTK's `gi` module stays visible, and installs the libraries the code imports (`rich`, `prompt_toolkit`, Pillow). Later runs reuse that environment. Delete `.venv` to install it again. `geo` does not import GTK. Only `geophoto` rebuilds `.venv` when `gi` cannot be imported.
 
 ExifTool does the metadata writes:
 
