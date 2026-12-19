@@ -193,9 +193,12 @@ input:focus, button:focus-visible {
   left: 52px;
   right: 12px;
   max-width: 640px;
+  max-height: calc(100% - 20px);
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .basemap {
@@ -224,7 +227,10 @@ input:focus, button:focus-visible {
   background: color-mix(in srgb, var(--bg) 94%, var(--fg));
   border: 1px solid var(--line);
   border-radius: 8px;
-  overflow: hidden;
+  overflow: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  max-height: min(42vh, 320px);
 }
 
 .hits button {

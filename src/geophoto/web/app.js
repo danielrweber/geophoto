@@ -17,7 +17,7 @@ let headingDrag = null;
 let streetLayer = null;
 let terrainLayer = null;
 let themeLayer = null;
-let activeBasemap = "street";
+let activeBasemap = "theme";
 let fitted = false;
 let openFolder = "";
 let libraryError = "";
@@ -30,7 +30,8 @@ streetLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   attribution: osmAttribution,
 });
 terrainLayer = L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", {
-  maxZoom: 17,
+  maxNativeZoom: 17,
+  maxZoom: 19,
   subdomains: "abc",
   attribution: 'Map data: ' + osmAttribution + ', SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
 });
@@ -38,7 +39,8 @@ themeLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 19,
   attribution: osmAttribution + " · colors from the Omarchy theme",
 });
-streetLayer.addTo(map);
+themeLayer.addTo(map);
+map.getContainer().classList.add("basemap-theme");
 photoLayer = L.layerGroup().addTo(map);
 headingLayer = L.layerGroup().addTo(map);
 
@@ -62,7 +64,7 @@ mapEl.addEventListener("drop", (event) => {
 });
 map.on("mousemove", (event) => {
   if (headingDrag) {
-    setHeadingFromPoint(headingDrag.origin, event.latlng);
+    moveHeadingDrag(event.originalEvent, event.latlng);
     return;
   }
   const box = document.getElementById("status");
@@ -126,6 +128,12 @@ document.addEventListener("click", (event) => {
   closeAssignMenu();
 });
 document.addEventListener("mouseup", endHeadingDrag);
+window.addEventListener("mousemove", (event) => {
+  if (!headingDrag) return;
+  moveHeadingDrag(event, map.mouseEventToLatLng(event));
+});
+window.addEventListener("blur", endHeadingDrag);
+document.addEventListener("mouseleave", endHeadingDrag);
 
 window.addEventListener("resize", () => map.invalidateSize());
 
@@ -595,15 +603,24 @@ function drawHeading(lat, lon, bearing, unset) {
   const start = (event) => {
     if (event.originalEvent) L.DomEvent.stop(event.originalEvent);
     map.dragging.disable();
-    headingDrag = { origin };
+    headingDrag = { origin, moved: false };
     map.getContainer().style.cursor = "grabbing";
-    setHeadingFromPoint(origin, event.latlng);
   };
   wedge.on("mousedown", start);
   handle.on("mousedown", start);
   handle.bindTooltip("Drag to set true-north heading", { direction: "top" });
   wedge.addTo(headingLayer);
   handle.addTo(headingLayer);
+}
+
+function moveHeadingDrag(event, latlng) {
+  if (!headingDrag) return;
+  if (!event || event.buttons === 0) {
+    endHeadingDrag();
+    return;
+  }
+  headingDrag.moved = true;
+  setHeadingFromPoint(headingDrag.origin, latlng);
 }
 
 function endHeadingDrag() {

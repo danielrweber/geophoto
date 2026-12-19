@@ -59,7 +59,7 @@ If a selected photo already has GPS and the new point is different, GeoPhoto ask
 
 Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. Pick one of the hits to zoom there. Assign, next to the search field, lists those same hits and writes the one you pick onto the selected photos, including the place names and elevation.
 
-The map control switches Street (OpenStreetMap), Terrain (OpenTopoMap), and Theme. Theme recolors the street tiles from the active Omarchy palette.
+The map opens on Theme. The map control switches Street (OpenStreetMap), Terrain (OpenTopoMap), and Theme. Theme recolors the street tiles from the active Omarchy palette. Terrain keeps OpenTopoMap's own colors and can stay at the same close zoom as the other styles.
 
 ### What gets written
 
