@@ -1,0 +1,331 @@
+import json
+import os
+import subprocess
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from PIL import Image
+
+from geophoto.metadata import GeoUpdate, classify, exiftool_bin, read_info, sidecar_path, write_geo
+from geophoto.tagging import PhotoRef, commit, plan_writes
+
+
+def _jpeg(path: Path) -> None:
+    Image.new("RGB", (24, 16), (20, 40, 60)).save(path, "JPEG", quality=85)
+
+
+class MetadataTests(unittest.TestCase):
+    def test_jpeg_round_trip_includes_place_names_and_true_north(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "frame.jpg"
+            _jpeg(path)
+            changed, warning = write_geo(
+                path,
+                GeoUpdate(
+                    lat=-33.868820,
+                    lon=151.209290,
+                    altitude=-5,
+                    write_altitude=True,
+                    heading=12.5,
+                    write_heading=True,
+                    city="Valparaíso",
+                    state="Valparaíso",
+                    country="Chile",
+                    country_code="CL",
+                    sublocation="Cerro Alegre",
+                ),
+            )
+            self.assertTrue(changed)
+            self.assertIsNone(warning)
+            info = read_info(path)
+            self.assertAlmostEqual(info.lat, -33.868820, places=5)
+            self.assertAlmostEqual(info.lon, 151.209290, places=5)
+            self.assertAlmostEqual(info.altitude, -5, places=2)
+            self.assertAlmostEqual(info.heading, 12.5, places=2)
+            self.assertTrue(str(info.heading_ref).upper().startswith("T"))
+            self.assertEqual(info.city, "Valparaíso")
+            self.assertEqual(info.country, "Chile")
+            self.assertEqual(info.country_code, "CL")
+            self.assertEqual(info.sublocation, "Cerro Alegre")
+
+    def test_existing_sidecar_keeps_an_unrelated_tag(self):
+        with TemporaryDirectory() as temporary:
+            raw = Path(temporary) / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes-stay")
+            before = raw.read_bytes()
+            sidecar = sidecar_path(raw)
+            sidecar.write_text(
+                """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Keep this title</rdf:li></rdf:Alt></dc:title>
+   <xmp:Rating>4</xmp:Rating>
+   <crs:ProcessVersion>11.0</crs:ProcessVersion>
+   <crs:Exposure2012>+0.35</crs:Exposure2012>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>
+""",
+                encoding="utf-8",
+            )
+            inode = sidecar.stat().st_ino
+            write_geo(
+                raw,
+                GeoUpdate(
+                    lat=13.692940,
+                    lon=-89.218191,
+                    altitude=670,
+                    write_altitude=True,
+                    heading=84,
+                    write_heading=True,
+                    city="San Salvador",
+                    state="San Salvador",
+                    country="El Salvador",
+                    country_code="sv",
+                    sublocation="Centro",
+                ),
+            )
+            text = sidecar.read_text(encoding="utf-8")
+            self.assertEqual(sidecar.stat().st_ino, inode)
+            self.assertIn("Keep this title", text)
+            self.assertIn("xmp:Rating", text)
+            self.assertRegex(text, r"<xmp:Rating>4(?:\.0+)?</xmp:Rating>")
+            self.assertIn("crs:ProcessVersion", text)
+            self.assertIn("11.0", text)
+            self.assertIn("crs:Exposure2012", text)
+            self.assertIn("+0.35", text)
+            self.assertEqual(raw.read_bytes(), before)
+            info = read_info(raw)
+            self.assertAlmostEqual(info.lat, 13.692940, places=4)
+            self.assertAlmostEqual(info.lon, -89.218191, places=4)
+            self.assertAlmostEqual(info.altitude, 670, places=1)
+            self.assertAlmostEqual(info.heading, 84, places=1)
+            self.assertTrue(str(info.heading_ref).upper().startswith("T"))
+            self.assertEqual(info.city, "San Salvador")
+            self.assertEqual(info.country_code, "SV")
+            write_geo(raw, GeoUpdate(city="Santa Tecla"))
+            edited = sidecar.read_text(encoding="utf-8")
+            self.assertIn("Keep this title", edited)
+            self.assertIn("crs:Exposure2012", edited)
+            self.assertIn("+0.35", edited)
+            self.assertEqual(read_info(raw).city, "Santa Tecla")
+            self.assertAlmostEqual(read_info(raw).lat, 13.692940, places=4)
+
+    def test_jpeg_geotag_keeps_unrelated_exif(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "frame.jpg"
+            _jpeg(path)
+            subprocess.run(
+                [exiftool_bin(), "-overwrite_original_in_place", "-Artist=Ada Lovelace", "-Copyright=Keep me", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            write_geo(path, GeoUpdate(lat=13.7, lon=-89.2, city="San Salvador", country="El Salvador"))
+            completed = subprocess.run(
+                [exiftool_bin(), "-json", "-Artist", "-Copyright", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            tags = json.loads(completed.stdout)[0]
+            self.assertEqual(tags["Artist"], "Ada Lovelace")
+            self.assertEqual(tags["Copyright"], "Keep me")
+            info = read_info(path)
+            self.assertAlmostEqual(info.lat, 13.7, places=4)
+            self.assertEqual(info.city, "San Salvador")
+
+    def test_raw_sidecar_does_not_touch_the_raw_bytes(self):
+        with TemporaryDirectory() as temporary:
+            raw = Path(temporary) / "IMG_0001.DNG"
+            raw.write_bytes(b"not a real raw, and it must stay this way")
+            before = raw.read_bytes()
+            stamp = raw.stat().st_mtime_ns
+            write_geo(
+                raw,
+                GeoUpdate(
+                    lat=13.794185,
+                    lon=-88.896530,
+                    altitude=670,
+                    write_altitude=True,
+                    city="San Salvador",
+                    state="San Salvador",
+                    country="El Salvador",
+                    country_code="SV",
+                    sublocation="Centro",
+                ),
+            )
+            self.assertEqual(raw.read_bytes(), before)
+            self.assertEqual(raw.stat().st_mtime_ns, stamp)
+            sidecar = sidecar_path(raw)
+            self.assertEqual(sidecar.name, "IMG_0001.DNG.xmp")
+            info = read_info(raw)
+            self.assertAlmostEqual(info.lat, 13.794185, places=5)
+            self.assertAlmostEqual(info.lon, -88.896530, places=5)
+            self.assertEqual(info.city, "San Salvador")
+            self.assertEqual(info.country, "El Salvador")
+            self.assertEqual(classify(raw), "raw")
+
+    def test_heic_arguments_do_not_include_iptc(self):
+        from geophoto.metadata import _embed_args
+
+        args = _embed_args(
+            GeoUpdate(lat=1, lon=2, city="Quito", country="Ecuador"),
+            iptc=False,
+        )
+        self.assertFalse(any(arg.startswith("-IPTC:") for arg in args))
+        self.assertTrue(any(arg.startswith("-XMP-photoshop:City=") for arg in args))
+        self.assertTrue(any(arg.startswith("-GPSLatitude=") for arg in args))
+
+    def test_clear_heading(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "frame.jpg"
+            _jpeg(path)
+            write_geo(path, GeoUpdate(lat=10, lon=20, heading=90, write_heading=True))
+            changed, _warning = write_geo(path, GeoUpdate(clear_heading=True))
+            self.assertTrue(changed)
+            info = read_info(path)
+            self.assertIsNone(info.heading)
+            self.assertAlmostEqual(info.lat, 10, places=5)
+            again, _warning = write_geo(path, GeoUpdate(clear_heading=True))
+            self.assertTrue(again)
+
+    def test_jpeg_does_not_read_a_raw_sidecar_with_the_same_stem(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            jpeg = folder / "IMG_0001.JPG"
+            _jpeg(jpeg)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            write_geo(raw, GeoUpdate(lat=13.7, lon=-89.2, city="San Salvador"))
+            shared = folder / "IMG_0001.xmp"
+            shared.write_text(sidecar_path(raw).read_text(encoding="utf-8"), encoding="utf-8")
+            info = read_info(jpeg)
+            self.assertFalse(info.has_gps)
+            self.assertEqual(info.city, "")
+
+    def test_embedded_jpeg_wins_over_a_stale_sidecar(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            jpeg = folder / "frame.jpg"
+            _jpeg(jpeg)
+            write_geo(jpeg, GeoUpdate(lat=10, lon=20, city="Embedded"))
+            stale = sidecar_path(jpeg)
+            raw = folder / "other.dng"
+            raw.write_bytes(b"raw")
+            write_geo(raw, GeoUpdate(lat=1, lon=2, city="Sidecar"))
+            stale.write_text(sidecar_path(raw).read_text(encoding="utf-8"), encoding="utf-8")
+            info = read_info(jpeg)
+            self.assertAlmostEqual(info.lat, 10, places=5)
+            self.assertEqual(info.city, "Embedded")
+            write_geo(jpeg, GeoUpdate(city=""))
+            self.assertEqual(read_info(jpeg).city, "")
+
+    def test_raw_city_edit_keeps_a_magnetic_heading(self):
+        with TemporaryDirectory() as temporary:
+            raw = Path(temporary) / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            write_geo(
+                raw,
+                GeoUpdate(lat=1, lon=2, heading=90, write_heading=True, heading_ref="M", city="First"),
+            )
+            write_geo(raw, GeoUpdate(city="Later"))
+            info = read_info(raw)
+            self.assertEqual(info.city, "Later")
+            self.assertAlmostEqual(info.heading, 90, places=2)
+            self.assertTrue(str(info.heading_ref).upper().startswith("M"))
+
+    def test_raw_clear_and_partial_edit_keep_the_sidecar_complete(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            legacy = folder / "IMG_0001.xmp"
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(lat=40.7, lon=-74.0, city="New York", altitude=10, write_altitude=True))
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            write_geo(raw, GeoUpdate(heading=180, write_heading=True))
+            info = read_info(raw)
+            self.assertAlmostEqual(info.lat, 40.7, places=4)
+            self.assertAlmostEqual(info.heading, 180, places=2)
+            self.assertEqual(info.city, "New York")
+            write_geo(raw, GeoUpdate(city="", sublocation=""))
+            cleared = read_info(raw)
+            self.assertEqual(cleared.city, "")
+            self.assertAlmostEqual(cleared.lat, 40.7, places=4)
+            self.assertAlmostEqual(cleared.heading, 180, places=2)
+
+
+class BackupTests(unittest.TestCase):
+    def test_only_the_first_write_is_backed_up(self):
+        with TemporaryDirectory() as temporary:
+            os.environ["GEOPHOTO_BACKUP_DIR"] = temporary + "/backups"
+            try:
+                folder = Path(temporary) / "photos"
+                folder.mkdir()
+                path = folder / "frame.jpg"
+                _jpeg(path)
+                original = path.read_bytes()
+                commit(path, GeoUpdate(lat=1.5, lon=2.5, city="One"))
+                backed = list(Path(temporary, "backups").rglob("frame.jpg"))
+                self.assertEqual(len(backed), 1)
+                self.assertEqual(backed[0].read_bytes(), original)
+                commit(path, GeoUpdate(lat=3.5, lon=4.5, city="Two"))
+                again = list(Path(temporary, "backups").rglob("frame.jpg"))
+                self.assertEqual(len(again), 1)
+                self.assertEqual(again[0].read_bytes(), original)
+                self.assertEqual(read_info(path).city, "Two")
+            finally:
+                os.environ.pop("GEOPHOTO_BACKUP_DIR", None)
+
+    def test_new_sidecar_is_not_backed_up_until_it_exists(self):
+        with TemporaryDirectory() as temporary:
+            os.environ["GEOPHOTO_BACKUP_DIR"] = temporary + "/backups"
+            try:
+                raw = Path(temporary) / "IMG_0001.DNG"
+                raw.write_bytes(b"raw-bytes")
+                commit(raw, GeoUpdate(lat=1, lon=2, city="First"))
+                self.assertEqual(list(Path(temporary, "backups").rglob("*.xmp")), [])
+                commit(raw, GeoUpdate(lat=3, lon=4, city="Second"))
+                copies = list(Path(temporary, "backups").rglob("*.xmp"))
+                self.assertEqual(len(copies), 1)
+                self.assertIn("First", copies[0].read_text(encoding="utf-8", errors="replace"))
+            finally:
+                os.environ.pop("GEOPHOTO_BACKUP_DIR", None)
+
+
+class PlanTests(unittest.TestCase):
+    def test_ask_writes_nothing_until_the_conflict_is_answered(self):
+        fresh = PhotoRef("a.jpg", Path("a.jpg"), type("I", (), {"has_gps": False, "lat": None, "lon": None})())
+        # Use real GeoInfo via a tiny stand-in with the attributes plan_writes reads.
+        from geophoto.metadata import GeoInfo
+
+        fresh = PhotoRef("a.jpg", Path("a.jpg"), GeoInfo())
+        tagged = PhotoRef("b.jpg", Path("b.jpg"), GeoInfo(lat=1, lon=2))
+        update = GeoUpdate(lat=10, lon=20)
+        asked = plan_writes([fresh, tagged], update, "ask")
+        self.assertEqual(asked.ready, [])
+        self.assertEqual([photo.id for photo in asked.confirm], ["b.jpg"])
+        skipped = plan_writes([fresh, tagged], update, "skip")
+        self.assertEqual([photo.id for photo in skipped.ready], ["a.jpg"])
+        forced = plan_writes([fresh, tagged], update, "overwrite")
+        self.assertEqual([photo.id for photo in forced.ready], ["a.jpg", "b.jpg"])
+
+    def test_same_coordinates_are_not_a_conflict(self):
+        from geophoto.metadata import GeoInfo
+
+        tagged = PhotoRef("b.jpg", Path("b.jpg"), GeoInfo(lat=10, lon=20))
+        asked = plan_writes([tagged], GeoUpdate(lat=10, lon=20, city="Same"), "ask")
+        self.assertEqual(len(asked.ready), 1)
+        self.assertEqual(asked.confirm, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

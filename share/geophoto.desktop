@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=GeoPhoto
+Comment=Geotag photos on a map
+Exec=geophoto
+Terminal=false
+Categories=Graphics;Photography;
+StartupNotify=true
+StartupWMClass=geophoto
