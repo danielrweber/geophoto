@@ -18,6 +18,7 @@ let streetLayer = null;
 let terrainLayer = null;
 let themeLayer = null;
 let activeBasemap = "theme";
+let basemapChosen = false;
 let fitted = false;
 let openFolder = "";
 let libraryError = "";
@@ -93,7 +94,10 @@ document.getElementById("assign").addEventListener("click", (event) => {
 });
 document.getElementById("basemap").addEventListener("click", (event) => {
   const button = event.target.closest("button[data-style]");
-  if (button) setBasemap(button.dataset.style);
+  if (button) {
+    basemapChosen = true;
+    setBasemap(button.dataset.style);
+  }
 });
 document.getElementById("apply").addEventListener("click", applySelection);
 document.getElementById("fill").addEventListener("click", fillFromPanel);
@@ -862,6 +866,7 @@ async function saveSettings(event) {
   if (key) body.immich_api_key = key;
   try {
     const { data } = await api("/api/settings", body);
+    basemapChosen = true;
     setBasemap(data.map_style || "theme");
     document.getElementById("settings").close();
     setStatus("Settings saved.");
@@ -885,7 +890,7 @@ applyTheme();
 window.setInterval(applyTheme, 4000);
 api("/api/settings")
   .then(({ data }) => {
-    setBasemap(data.map_style || "theme");
+    if (!basemapChosen) setBasemap(data.map_style || "theme");
     if (data.last_folder) {
       document.getElementById("path").value = data.last_folder;
       return loadPath(data.last_folder);

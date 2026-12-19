@@ -121,8 +121,14 @@ input:focus, button:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
   color: var(--muted);
   font-size: 12px;
+}
+
+.filters input[type="date"] {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .filters .check {
@@ -320,8 +326,9 @@ dialog::backdrop { background: color-mix(in srgb, black 45%, transparent); }
   }
   .sidebar, .inspector, .map-wrap { min-width: 0; }
   .inspector { padding: 8px; gap: 6px; }
-  .filters { grid-template-columns: 1fr; }
+  .filters { grid-template-columns: minmax(0, 1fr); padding: 8px; }
   .filters .check { grid-column: auto; }
+  .filters input[type="date"] { padding: 6px 4px; }
   .list-meta { flex-wrap: wrap; }
   .photo { grid-template-columns: minmax(0, 1fr); }
   .photo img, .thumb-fallback { display: none; }
