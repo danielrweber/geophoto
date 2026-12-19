@@ -261,11 +261,14 @@ def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
 
 
 def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
-    """Write location metadata. Returns whether anything was written, and a warning.
+    """Update location metadata in place. Returns whether anything changed, and a warning.
 
-    Raw bytes are not opened for writing. The warning is a note such as an old
-    ExifTool on HEIC. A raw sidecar is written as a complete location record so
-    a later heading-only edit does not drop coordinates already stored beside the file.
+    Raw bytes are not opened for writing. An existing sidecar is edited, not
+    replaced: ExifTool changes the GPS, elevation, heading, and place tags and
+    leaves every other tag in the packet. JPEG, HEIC, and the other embedded
+    formats are updated the same way. The warning is a note such as an old
+    ExifTool on HEIC. A raw sidecar stays a complete location record so a later
+    heading-only edit does not drop coordinates already stored beside the file.
     """
     require_exiftool()
     _validate(update)
@@ -289,7 +292,7 @@ def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
         return False, warning
     _run_exiftool(
         [
-            "-overwrite_original",
+            "-overwrite_original_in_place",
             "-m",
             "-charset",
             "utf8",

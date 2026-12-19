@@ -8,6 +8,7 @@
   --selection: color-mix(in srgb, var(--accent) 28%, var(--bg));
   --line: color-mix(in srgb, var(--fg) 18%, var(--bg));
   --font: "JetBrainsMono Nerd Font", "JetBrainsMono NF", "JetBrains Mono", ui-monospace, monospace;
+  --map-filter: invert(1) hue-rotate(168deg) saturate(0.35) brightness(1.12) contrast(0.9);
   color-scheme: dark;
 }
 
@@ -191,10 +192,29 @@ input:focus, button:focus-visible {
   top: 10px;
   left: 52px;
   right: 12px;
-  max-width: 520px;
+  max-width: 640px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.basemap {
+  position: absolute;
+  z-index: 500;
+  left: 12px;
+  bottom: 22px;
+  display: flex;
+  gap: 4px;
+}
+
+.basemap button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--bg);
+  border-color: var(--accent);
+}
+
+.leaflet-container.basemap-theme .leaflet-tile-pane {
+  filter: var(--map-filter);
 }
 
 #search-form { display: flex; gap: 6px; }

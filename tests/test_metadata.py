@@ -1,11 +1,13 @@
+import json
 import os
+import subprocess
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from PIL import Image
 
-from geophoto.metadata import GeoUpdate, classify, read_info, sidecar_path, write_geo
+from geophoto.metadata import GeoUpdate, classify, exiftool_bin, read_info, sidecar_path, write_geo
 from geophoto.tagging import PhotoRef, commit, plan_writes
 
 
@@ -46,6 +48,98 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(info.country, "Chile")
             self.assertEqual(info.country_code, "CL")
             self.assertEqual(info.sublocation, "Cerro Alegre")
+
+    def test_existing_sidecar_keeps_an_unrelated_tag(self):
+        with TemporaryDirectory() as temporary:
+            raw = Path(temporary) / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes-stay")
+            before = raw.read_bytes()
+            sidecar = sidecar_path(raw)
+            sidecar.write_text(
+                """<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Keep this title</rdf:li></rdf:Alt></dc:title>
+   <xmp:Rating>4</xmp:Rating>
+   <crs:ProcessVersion>11.0</crs:ProcessVersion>
+   <crs:Exposure2012>+0.35</crs:Exposure2012>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+<?xpacket end="w"?>
+""",
+                encoding="utf-8",
+            )
+            inode = sidecar.stat().st_ino
+            write_geo(
+                raw,
+                GeoUpdate(
+                    lat=13.692940,
+                    lon=-89.218191,
+                    altitude=670,
+                    write_altitude=True,
+                    heading=84,
+                    write_heading=True,
+                    city="San Salvador",
+                    state="San Salvador",
+                    country="El Salvador",
+                    country_code="sv",
+                    sublocation="Centro",
+                ),
+            )
+            text = sidecar.read_text(encoding="utf-8")
+            self.assertEqual(sidecar.stat().st_ino, inode)
+            self.assertIn("Keep this title", text)
+            self.assertIn("xmp:Rating", text)
+            self.assertRegex(text, r"<xmp:Rating>4(?:\.0+)?</xmp:Rating>")
+            self.assertIn("crs:ProcessVersion", text)
+            self.assertIn("11.0", text)
+            self.assertIn("crs:Exposure2012", text)
+            self.assertIn("+0.35", text)
+            self.assertEqual(raw.read_bytes(), before)
+            info = read_info(raw)
+            self.assertAlmostEqual(info.lat, 13.692940, places=4)
+            self.assertAlmostEqual(info.lon, -89.218191, places=4)
+            self.assertAlmostEqual(info.altitude, 670, places=1)
+            self.assertAlmostEqual(info.heading, 84, places=1)
+            self.assertTrue(str(info.heading_ref).upper().startswith("T"))
+            self.assertEqual(info.city, "San Salvador")
+            self.assertEqual(info.country_code, "SV")
+            write_geo(raw, GeoUpdate(city="Santa Tecla"))
+            edited = sidecar.read_text(encoding="utf-8")
+            self.assertIn("Keep this title", edited)
+            self.assertIn("crs:Exposure2012", edited)
+            self.assertIn("+0.35", edited)
+            self.assertEqual(read_info(raw).city, "Santa Tecla")
+            self.assertAlmostEqual(read_info(raw).lat, 13.692940, places=4)
+
+    def test_jpeg_geotag_keeps_unrelated_exif(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "frame.jpg"
+            _jpeg(path)
+            subprocess.run(
+                [exiftool_bin(), "-overwrite_original_in_place", "-Artist=Ada Lovelace", "-Copyright=Keep me", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            write_geo(path, GeoUpdate(lat=13.7, lon=-89.2, city="San Salvador", country="El Salvador"))
+            completed = subprocess.run(
+                [exiftool_bin(), "-json", "-Artist", "-Copyright", str(path)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            tags = json.loads(completed.stdout)[0]
+            self.assertEqual(tags["Artist"], "Ada Lovelace")
+            self.assertEqual(tags["Copyright"], "Keep me")
+            info = read_info(path)
+            self.assertAlmostEqual(info.lat, 13.7, places=4)
+            self.assertEqual(info.city, "San Salvador")
 
     def test_raw_sidecar_does_not_touch_the_raw_bytes(self):
         with TemporaryDirectory() as temporary:

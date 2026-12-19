@@ -10,18 +10,37 @@ let scanning = false;
 let pollTimer = 0;
 let pendingWrite = null;
 let searchMarker = null;
+let searchHits = [];
 let photoLayer = null;
+let headingLayer = null;
+let headingDrag = null;
+let streetLayer = null;
+let terrainLayer = null;
+let themeLayer = null;
+let activeBasemap = "street";
 let fitted = false;
 let openFolder = "";
 let libraryError = "";
 let tokenQuery = encodeURIComponent(TOKEN);
 
 const map = L.map("map", { zoomControl: true, worldCopyJump: true }).setView([20, 0], 2);
-L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+const osmAttribution = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+streetLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
   maxZoom: 19,
-  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-}).addTo(map);
+  attribution: osmAttribution,
+});
+terrainLayer = L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", {
+  maxZoom: 17,
+  subdomains: "abc",
+  attribution: 'Map data: ' + osmAttribution + ', SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
+});
+themeLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+  maxZoom: 19,
+  attribution: osmAttribution + " · colors from the Omarchy theme",
+});
+streetLayer.addTo(map);
 photoLayer = L.layerGroup().addTo(map);
+headingLayer = L.layerGroup().addTo(map);
 
 const mapEl = document.getElementById("map");
 mapEl.addEventListener("dragover", (event) => {
@@ -42,9 +61,17 @@ mapEl.addEventListener("drop", (event) => {
   dropAt(ids, point.lat, point.lng);
 });
 map.on("mousemove", (event) => {
+  if (headingDrag) {
+    setHeadingFromPoint(headingDrag.origin, event.latlng);
+    return;
+  }
   const box = document.getElementById("status");
   if (box.dataset.sticky === "1") return;
   box.textContent = `${event.latlng.lat.toFixed(5)}, ${event.latlng.lng.toFixed(5)}`;
+});
+map.on("mouseup", endHeadingDrag);
+map.on("zoomend", () => {
+  if (!headingDrag) renderHeading();
 });
 
 document.getElementById("open").addEventListener("click", browse);
@@ -57,6 +84,14 @@ document.getElementById("select-shown").addEventListener("click", selectShown);
 document.getElementById("search-form").addEventListener("submit", (event) => {
   event.preventDefault();
   search();
+});
+document.getElementById("assign").addEventListener("click", (event) => {
+  event.stopPropagation();
+  toggleAssignMenu();
+});
+document.getElementById("basemap").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-style]");
+  if (button) setBasemap(button.dataset.style);
 });
 document.getElementById("apply").addEventListener("click", applySelection);
 document.getElementById("fill").addEventListener("click", fillFromPanel);
@@ -75,15 +110,22 @@ document.getElementById("confirm").addEventListener("close", () => {
 for (const id of [...NUMBER_FIELDS, ...PLACE_FIELDS]) {
   document.getElementById(id).addEventListener("input", (event) => {
     event.target.dataset.dirty = "1";
+    if (id === "heading") renderHeading();
   });
 }
 
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeAssignMenu();
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a" && event.target.tagName !== "INPUT") {
     event.preventDefault();
     selectShown();
   }
 });
+document.addEventListener("click", (event) => {
+  if (event.target.closest("#assign-menu") || event.target.closest("#assign")) return;
+  closeAssignMenu();
+});
+document.addEventListener("mouseup", endHeadingDrag);
 
 window.addEventListener("resize", () => map.invalidateSize());
 
@@ -134,6 +176,7 @@ async function applyTheme() {
     const font = String(data.font || "JetBrainsMono Nerd Font").replace(/["\\]/g, "");
     root.style.setProperty("--font", `"${font}", "JetBrainsMono Nerd Font", "JetBrains Mono", ui-monospace, monospace`);
     root.style.colorScheme = luminance(data.background || "#2d353b") > 0.55 ? "light" : "dark";
+    root.style.setProperty("--map-filter", themeMapFilter(data.background, data.accent, data.mode));
     refreshMarkerColors();
   } catch (_error) {
     /* keep the Everforest fallback */
@@ -376,13 +419,14 @@ function renderMarkers() {
 
 function refreshMarkerColors() {
   renderMarkers();
+  renderHeading();
 }
 
 function fillPanel(keepDirty) {
   const items = [...selected].map((id) => photos.get(id)).filter(Boolean);
   document.getElementById("selection-label").textContent = items.length
     ? `${items.length} selected`
-    : "Select photos, then drop them on the map or edit the fields and apply.";
+    : "Select photos, then drop them, assign a search result, or edit the fields.";
   for (const name of [...NUMBER_FIELDS, ...PLACE_FIELDS]) {
     const input = document.getElementById(name);
     if (keepDirty && input.dataset.dirty === "1") continue;
@@ -399,6 +443,7 @@ function fillPanel(keepDirty) {
       input.dataset.mixed = "1";
     }
   }
+  renderHeading();
 }
 
 function displayValue(photo, name) {
@@ -418,6 +463,184 @@ function fieldText(name) {
   return input.value;
 }
 
+function hueDegrees(hex) {
+  const color = String(hex || "").replace("#", "");
+  if (color.length < 6) return 168;
+  const channel = (start) => parseInt(color.slice(start, start + 2), 16) / 255;
+  const red = channel(0);
+  const green = channel(2);
+  const blue = channel(4);
+  const max = Math.max(red, green, blue);
+  const min = Math.min(red, green, blue);
+  const span = max - min;
+  if (!span) return 0;
+  let hue;
+  if (max === red) hue = ((green - blue) / span) % 6;
+  else if (max === green) hue = (blue - red) / span + 2;
+  else hue = (red - green) / span + 4;
+  return Math.round(((hue * 60) + 360) % 360);
+}
+
+function themeMapFilter(background, accent, mode) {
+  const dark = mode === "light" ? false : mode === "dark" ? true : luminance(background || "#2d353b") < 0.55;
+  const hue = hueDegrees(accent || "#7fbbb3");
+  if (dark) {
+    return `invert(1) hue-rotate(${hue}deg) saturate(0.35) brightness(1.12) contrast(0.9)`;
+  }
+  return `sepia(0.2) hue-rotate(${Math.round(hue / 4)}deg) saturate(0.75) brightness(1.05)`;
+}
+
+function setBasemap(name) {
+  const layers = { street: streetLayer, terrain: terrainLayer, theme: themeLayer };
+  const next = layers[name];
+  if (!next) return;
+  for (const layer of Object.values(layers)) {
+    if (map.hasLayer(layer)) map.removeLayer(layer);
+  }
+  next.addTo(map);
+  next.bringToBack();
+  activeBasemap = name;
+  map.getContainer().classList.toggle("basemap-theme", name === "theme");
+  for (const button of document.querySelectorAll("#basemap button")) {
+    button.setAttribute("aria-pressed", button.dataset.style === name ? "true" : "false");
+  }
+}
+
+function closeAssignMenu() {
+  const menu = document.getElementById("assign-menu");
+  menu.hidden = true;
+  menu.replaceChildren();
+  document.getElementById("assign").setAttribute("aria-expanded", "false");
+}
+
+function toggleAssignMenu() {
+  const menu = document.getElementById("assign-menu");
+  if (!menu.hidden) {
+    closeAssignMenu();
+    return;
+  }
+  if (!searchHits.length) {
+    setStatus("Search for a place first. Search only moves the map.");
+    return;
+  }
+  if (!selected.size) {
+    setStatus("Select photos first.");
+    return;
+  }
+  menu.replaceChildren();
+  searchHits.forEach((hit) => {
+    const item = document.createElement("button");
+    item.type = "button";
+    item.setAttribute("role", "menuitem");
+    const name = document.createElement("span");
+    name.className = "hit-name";
+    name.textContent = hit.name;
+    const meta = document.createElement("span");
+    meta.className = "hit-meta";
+    meta.textContent = `${hit.lat.toFixed(6)}, ${hit.lon.toFixed(6)}`;
+    item.append(name, meta);
+    item.addEventListener("click", () => {
+      closeAssignMenu();
+      dropAt([...selected], hit.lat, hit.lon);
+    });
+    menu.append(item);
+  });
+  menu.hidden = false;
+  document.getElementById("assign").setAttribute("aria-expanded", "true");
+}
+
+function renderHeading() {
+  if (!headingLayer) return;
+  headingLayer.clearLayers();
+  const panel = document.getElementById("heading");
+  const typed = Number(panel.value);
+  const usePanel = panel.dataset.dirty === "1" && panel.value !== "" && Number.isFinite(typed);
+  const groups = new Map();
+  for (const id of selected) {
+    const photo = photos.get(id);
+    if (!photo || !photo.has_gps) continue;
+    const key = `${Number(photo.lat).toFixed(5)},${Number(photo.lon).toFixed(5)}`;
+    if (!groups.has(key)) {
+      groups.set(key, { lat: Number(photo.lat), lon: Number(photo.lon), heading: photo.heading });
+    }
+  }
+  for (const group of groups.values()) {
+    const own = group.heading == null || group.heading === "" ? null : Number(group.heading);
+    const bearing = usePanel ? typed : (Number.isFinite(own) ? own : 0);
+    drawHeading(group.lat, group.lon, bearing, !usePanel && !Number.isFinite(own));
+  }
+}
+
+function drawHeading(lat, lon, bearing, unset) {
+  const origin = L.latLng(lat, lon);
+  const points = [origin];
+  for (let delta = -16; delta <= 16; delta += 4) {
+    points.push(offsetLatLng(origin, bearing + delta, 78));
+  }
+  const color = accent();
+  const wedge = L.polygon(points, {
+    color,
+    weight: 1,
+    fillColor: color,
+    fillOpacity: unset ? 0.16 : 0.34,
+    interactive: true,
+  });
+  const handle = L.circleMarker(offsetLatLng(origin, bearing, 86), {
+    radius: 7,
+    color,
+    weight: 2,
+    fillColor: getComputedStyle(document.documentElement).getPropertyValue("--fg").trim() || "#d3c6aa",
+    fillOpacity: 1,
+  });
+  const start = (event) => {
+    if (event.originalEvent) L.DomEvent.stop(event.originalEvent);
+    map.dragging.disable();
+    headingDrag = { origin };
+    map.getContainer().style.cursor = "grabbing";
+    setHeadingFromPoint(origin, event.latlng);
+  };
+  wedge.on("mousedown", start);
+  handle.on("mousedown", start);
+  handle.bindTooltip("Drag to set true-north heading", { direction: "top" });
+  wedge.addTo(headingLayer);
+  handle.addTo(headingLayer);
+}
+
+function endHeadingDrag() {
+  if (!headingDrag) return;
+  headingDrag = null;
+  map.dragging.enable();
+  map.getContainer().style.cursor = "";
+}
+
+function setHeadingFromPoint(origin, latlng) {
+  const rounded = Math.round(bearingBetween(origin, latlng) * 10) / 10;
+  const input = document.getElementById("heading");
+  input.value = String(rounded);
+  input.dataset.dirty = "1";
+  input.dataset.mixed = "0";
+  input.placeholder = "";
+  renderHeading();
+}
+
+function offsetLatLng(origin, bearing, pixels) {
+  const point = map.latLngToContainerPoint(origin);
+  const radians = bearing * Math.PI / 180;
+  return map.containerPointToLatLng(L.point(
+    point.x + Math.sin(radians) * pixels,
+    point.y - Math.cos(radians) * pixels,
+  ));
+}
+
+function bearingBetween(origin, latlng) {
+  const lat1 = origin.lat * Math.PI / 180;
+  const lat2 = latlng.lat * Math.PI / 180;
+  const delta = (latlng.lng - origin.lng) * Math.PI / 180;
+  const y = Math.sin(delta) * Math.cos(lat2);
+  const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(delta);
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+}
+
 async function search() {
   const query = document.getElementById("search").value.trim();
   if (!query) return;
@@ -427,6 +650,7 @@ async function search() {
     const box = document.getElementById("hits");
     box.replaceChildren();
     if (!data.hits || !data.hits.length) {
+      searchHits = [];
       box.hidden = true;
       setStatus("No matches.");
       return;
@@ -444,8 +668,9 @@ async function search() {
       button.addEventListener("click", () => chooseHit(hit));
       box.append(button);
     });
+    searchHits = data.hits;
     box.hidden = false;
-    setStatus("Pick a result to move the map. Nothing is written until you drop photos.");
+    setStatus("Pick a result to move the map. Assign writes one of these places onto the selection.");
   } catch (error) {
     setStatus(error.message);
   }
@@ -463,7 +688,7 @@ function chooseHit(hit) {
   }
   searchMarker.setLatLng([hit.lat, hit.lon]);
   map.flyTo([hit.lat, hit.lon], Math.max(map.getZoom(), 14));
-  setStatus(`Map moved to ${hit.name}. Drop photos to write this place.`);
+  setStatus(`Map moved to ${hit.name}. Search did not write. Assign puts this place on the selected photos.`);
 }
 
 async function dropAt(ids, lat, lon) {

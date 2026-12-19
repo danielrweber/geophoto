@@ -35,15 +35,22 @@
         <form id="search-form">
           <input id="search" type="search" placeholder="Search a place, business, or address" aria-label="Search the map">
           <button type="submit">Search</button>
+          <button id="assign" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="assign-menu">Assign</button>
         </form>
         <div id="hits" class="hits" hidden></div>
-        <p class="hint">Search only moves the map. Drop the selection on the map to write.</p>
+        <div id="assign-menu" class="hits" hidden role="menu" aria-label="Assign the selection to a place"></div>
+        <p class="hint">Search only moves the map. Assign writes that place onto the selected photos.</p>
       </div>
       <div id="map"></div>
+      <div id="basemap" class="basemap" role="group" aria-label="Map style">
+        <button type="button" data-style="street" aria-pressed="true">Street</button>
+        <button type="button" data-style="terrain" aria-pressed="false">Terrain</button>
+        <button type="button" data-style="theme" aria-pressed="false">Theme</button>
+      </div>
     </main>
     <aside class="inspector">
       <h2>Selection</h2>
-      <p id="selection-label" class="hint">Select photos, then drop them on the map or edit the fields and apply.</p>
+      <p id="selection-label" class="hint">Select photos, then drop them, assign a search result, or edit the fields.</p>
       <label>Latitude <input id="lat" inputmode="decimal" autocomplete="off"></label>
       <label>Longitude <input id="lon" inputmode="decimal" autocomplete="off"></label>
       <label>Elevation (m) <input id="altitude" inputmode="decimal" autocomplete="off"></label>
@@ -52,7 +59,7 @@
       <label>Country <input id="country" autocomplete="off"></label>
       <label>Country code <input id="country_code" maxlength="3" autocomplete="off"></label>
       <label>Sublocation <input id="sublocation" autocomplete="off"></label>
-      <label>Heading, true north <input id="heading" inputmode="decimal" autocomplete="off" placeholder="degrees"></label>
+      <label>Heading, true north <input id="heading" inputmode="decimal" autocomplete="off" placeholder="degrees, or drag the field on the map"></label>
       <div class="inspector-actions">
         <button id="fill" type="button">Fill place from coordinates</button>
         <button id="apply" class="primary" type="button">Apply to selection</button>

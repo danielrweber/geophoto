@@ -51,13 +51,15 @@ A launcher can use `share/geophoto.desktop`. Set `Exec` to the absolute path of 
 
 Open a folder. Subfolders are included. JPEG, HEIC/HEIF, DNG, and other common photo and raw types are listed. Filters above the list are the date taken and a missing-geotag switch.
 
-Select photos and drag them onto the map. The drop writes immediately: the same coordinates for the selection, plus elevation and city, state or province, country, and sublocation from that point. The panel on the right edits those fields, the country code, and a true-north heading (`GPSImgDirection` with `GPSImgDirectionRef` = `T`). Apply writes the panel to the selection.
+Select photos and drag them onto the map. The drop writes immediately: the same coordinates for the selection, plus elevation and city, state or province, country, and sublocation from that point. The panel on the right edits those fields and the country code. Apply writes the panel to the selection.
+
+Heading is true north, stored in `GPSImgDirection` with `GPSImgDirectionRef` = `T`. Type degrees in the panel, or drag the field around a selected photo's pin. The number and the field stay in step. Apply, a drop, or Assign writes that heading with the place.
 
 If a selected photo already has GPS and the new point is different, GeoPhoto asks before overwriting. Skip leaves that file alone. Cancel writes nothing.
 
-Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. Pick one of the hits to zoom there.
+Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. Pick one of the hits to zoom there. Assign, next to the search field, lists those same hits and writes the one you pick onto the selected photos, including the place names and elevation.
 
-Map tiles are OpenStreetMap.
+The map control switches Street (OpenStreetMap), Terrain (OpenTopoMap), and Theme. Theme recolors the street tiles from the active Omarchy palette.
 
 ### What gets written
 
@@ -66,6 +68,8 @@ Map tiles are OpenStreetMap.
 | JPEG, TIFF | EXIF GPS, IPTC place names, and the XMP twins, embedded |
 | HEIC, HEIF, HIF, AVIF, PNG, WebP | EXIF GPS and XMP. No IPTC IIM (HEIC cannot store it) |
 | DNG and other raw | Sidecar only, named `IMG_0001.DNG.xmp`. The raw bytes are not modified |
+
+An existing sidecar is edited in place. GPS, elevation, heading, and place tags change; other XMP, such as develop settings, stays. Embedded JPEG and HEIC metadata is edited the same way, so unrelated EXIF, XMP, and IPTC is not wiped.
 
 GPS is latitude, longitude, and altitude. Place names are city, state/province, country, country code, and sublocation. Heading is written only when the panel has one, and the reference is true north.
 
