@@ -26,10 +26,19 @@ class Settings:
     path_prefix_local: str = ""
     path_prefix_remote: str = ""
     last_folder: str = ""
+    map_style: str = "theme"
 
     @property
     def immich_configured(self) -> bool:
         return bool(self.immich_url.strip() and self.immich_api_key.strip())
+
+
+MAP_STYLES = ("street", "terrain", "theme")
+
+
+def normalize_map_style(value: object) -> str:
+    style = str(value or "").strip().lower()
+    return style if style in MAP_STYLES else "theme"
 
 
 def load_settings() -> Settings:
@@ -48,6 +57,7 @@ def load_settings() -> Settings:
         path_prefix_local=str(raw.get("path_prefix_local") or ""),
         path_prefix_remote=str(raw.get("path_prefix_remote") or ""),
         last_folder=str(raw.get("last_folder") or ""),
+        map_style=normalize_map_style(raw.get("map_style")),
     )
 
 
@@ -60,6 +70,7 @@ def save_settings(settings: Settings) -> None:
         "path_prefix_local": settings.path_prefix_local.strip(),
         "path_prefix_remote": settings.path_prefix_remote.strip(),
         "last_folder": settings.last_folder.strip(),
+        "map_style": normalize_map_style(settings.map_style),
     }
     temporary = path.with_suffix(".json.tmp")
     flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC

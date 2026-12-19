@@ -142,6 +142,13 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertNotIn("immich_api_key", read)
         self.assertTrue(read["immich_configured"])
+        self.assertEqual(read["map_style"], "theme")
+        status, styled = self.request("/api/settings", {"map_style": "terrain"})
+        self.assertEqual(status, 200)
+        self.assertEqual(styled["map_style"], "terrain")
+        status, again = self.request("/api/settings")
+        self.assertEqual(again["map_style"], "terrain")
+        self.assertTrue(again["has_api_key"])
 
     def test_path_escape_is_rejected(self):
         folder = Path(self.tmp.name) / "photos"

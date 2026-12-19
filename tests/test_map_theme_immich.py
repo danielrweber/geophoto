@@ -49,6 +49,16 @@ class SettingsTests(unittest.TestCase):
                 loaded = load_settings()
                 self.assertEqual(loaded.immich_api_key, "secret-key")
                 self.assertTrue(loaded.immich_configured)
+                self.assertEqual(loaded.map_style, "theme")
+
+    def test_map_style_defaults_to_theme_and_persists_a_choice(self):
+        with TemporaryDirectory() as temporary:
+            with mock.patch.dict(os.environ, {"GEOPHOTO_CONFIG_DIR": temporary}):
+                self.assertEqual(load_settings().map_style, "theme")
+                save_settings(Settings(map_style="street"))
+                self.assertEqual(load_settings().map_style, "street")
+                save_settings(Settings(map_style="nope"))
+                self.assertEqual(load_settings().map_style, "theme")
 
 
 class _Body:

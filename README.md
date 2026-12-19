@@ -55,7 +55,9 @@ If a selected photo already has GPS and the new point is different, GeoPhoto ask
 
 Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. The result list stays inside the map and scrolls, so the photo list, the map, and the side panel stay reachable. Pick one of the hits to zoom there. The list then closes, and the query stays in the search bar. Assign, next to the search field, lists those same hits and writes the one you pick onto the selected photos, including the place names and elevation.
 
-The map opens on Theme. The map control switches Street (OpenStreetMap), Terrain (OpenTopoMap), and Theme. Theme recolors the street tiles from the active Omarchy palette. Terrain keeps OpenTopoMap's own colors and can stay at the same close zoom as the other styles.
+The map opens on Theme. Settings can change that default to Street, Terrain, or Theme, and the choice is saved. The map control switches Street (OpenStreetMap), Terrain (OpenTopoMap), and Theme for the current window. Theme recolors the street tiles from the active Omarchy palette. Terrain keeps OpenTopoMap's own colors and can stay at the same close zoom as the other styles.
+
+At half width the photo list, map, and Selection panel stay side by side. The map keeps most of the space.
 
 ### What gets written
 
@@ -75,7 +77,7 @@ The first write to a file is copied to `~/.local/share/geophoto/backups`. Later 
 
 ### Immich
 
-Settings stores the server URL and API key in `~/.config/geophoto/settings.json` (mode 0600). The key is not in this repository. Leave the key field blank to keep the saved key. Forget API key clears it.
+Settings stores the default map view, the server URL, and the API key in `~/.config/geophoto/settings.json` (mode 0600). The key is not in this repository. Leave the key field blank to keep the saved key. Forget API key clears it. Theme stays the default map view until Settings chooses Street or Terrain.
 
 After a successful write, GeoPhoto calls Immich's asset job `refresh-metadata` for the matching assets. That is the per-asset metadata refresh. It is not the bulk "Missing" extraction job, which skips files Immich has already indexed. If the URL or key is empty, the file is still written and the status line says Immich was not refreshed.
 

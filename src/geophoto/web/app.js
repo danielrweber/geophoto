@@ -840,6 +840,7 @@ async function openSettings() {
       : "API key";
     document.getElementById("prefix-local").value = data.path_prefix_local || "";
     document.getElementById("prefix-remote").value = data.path_prefix_remote || "";
+    document.getElementById("map-style").value = data.map_style || "theme";
     if (data.last_folder && !document.getElementById("path").value) {
       document.getElementById("path").value = data.last_folder;
     }
@@ -855,11 +856,13 @@ async function saveSettings(event) {
     immich_url: document.getElementById("immich-url").value.trim(),
     path_prefix_local: document.getElementById("prefix-local").value.trim(),
     path_prefix_remote: document.getElementById("prefix-remote").value.trim(),
+    map_style: document.getElementById("map-style").value,
   };
   const key = document.getElementById("immich-key").value;
   if (key) body.immich_api_key = key;
   try {
-    await api("/api/settings", body);
+    const { data } = await api("/api/settings", body);
+    setBasemap(data.map_style || "theme");
     document.getElementById("settings").close();
     setStatus("Settings saved.");
   } catch (error) {
@@ -882,6 +885,7 @@ applyTheme();
 window.setInterval(applyTheme, 4000);
 api("/api/settings")
   .then(({ data }) => {
+    setBasemap(data.map_style || "theme");
     if (data.last_folder) {
       document.getElementById("path").value = data.last_folder;
       return loadPath(data.last_folder);

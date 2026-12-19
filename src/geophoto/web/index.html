@@ -83,6 +83,15 @@
 
   <dialog id="settings">
     <form id="settings-form">
+      <h2>Map</h2>
+      <label>Default map view
+        <select id="map-style">
+          <option value="theme">Theme</option>
+          <option value="street">Street</option>
+          <option value="terrain">Terrain</option>
+        </select>
+      </label>
+      <p class="hint">Theme is the default until you choose another view. The choice is saved on this computer.</p>
       <h2>Immich</h2>
       <p class="hint">After a write, GeoPhoto asks Immich to refresh metadata for those assets. The key stays in ~/.config/geophoto/settings.json on this computer.</p>
       <label>Server URL <input id="immich-url" type="url" placeholder="http://immich.local:2283" autocomplete="off"></label>

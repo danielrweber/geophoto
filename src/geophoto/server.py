@@ -16,7 +16,7 @@ from geophoto.immich import refresh_paths
 from geophoto.library import Library
 from geophoto.metadata import GeoUpdate, MetadataError, apply_written, read_many
 from geophoto.reverse_geo import reverse_lookup
-from geophoto.settings import Settings, load_settings, save_settings
+from geophoto.settings import Settings, load_settings, normalize_map_style, save_settings
 from geophoto.tagging import PhotoRef, commit, plan_writes
 from geophoto.theme import theme_payload
 
@@ -341,6 +341,8 @@ def _handler(state: State):
                     current.path_prefix_local = str(body.get("path_prefix_local") or "")
                 if "path_prefix_remote" in body:
                     current.path_prefix_remote = str(body.get("path_prefix_remote") or "")
+                if "map_style" in body:
+                    current.map_style = normalize_map_style(body.get("map_style"))
                 save_settings(current)
             self._json(200, _public_settings(load_settings()))
 
@@ -383,6 +385,7 @@ def _public_settings(settings: Settings) -> dict:
         "path_prefix_local": settings.path_prefix_local,
         "path_prefix_remote": settings.path_prefix_remote,
         "last_folder": settings.last_folder,
+        "map_style": normalize_map_style(settings.map_style),
         "immich_configured": settings.immich_configured,
     }
 
