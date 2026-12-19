@@ -4,9 +4,9 @@ Geotag a folder of photos on a map, and look up coordinates from the terminal.
 
 The window follows the active Omarchy theme: background, foreground, and accent from `colors.toml`, and the desktop font (JetBrainsMono Nerd Font when that is what Omarchy is using). The terminal command is `geo`.
 
-## Install
+## Install on Omarchy
 
-From this directory:
+Omarchy is Arch Linux. From this directory:
 
 ```bash
 chmod +x geo geophoto
@@ -23,23 +23,19 @@ export PATH="$HOME/bin:$PATH"
 
 The first run of either command creates `.venv` in this directory, with access to system Python packages so GTK's `gi` module stays visible, and installs the libraries the code imports (`rich`, `prompt_toolkit`, Pillow). Later runs reuse that environment. Delete `.venv` to install it again. `geo` does not import GTK. Only `geophoto` rebuilds `.venv` when `gi` cannot be imported.
 
-ExifTool does the metadata writes:
+ExifTool does the metadata writes. `wl-copy` puts `geo` coordinates on the Wayland clipboard:
 
 ```bash
-# Arch
 sudo pacman -S perl-image-exiftool wl-clipboard
-# Debian or Ubuntu
-sudo apt install libimage-exiftool-perl wl-clipboard
 ```
 
 The window is a GTK 4 / WebKitGTK client. On a Wayland session it is a native Wayland window. Hyprland draws the frame.
 
 ```bash
-# Arch
 sudo pacman -S gtk4 webkitgtk-6.0 python-gobject
-# Debian or Ubuntu
-sudo apt install gir1.2-gtk-4.0 gir1.2-webkit-6.0 python3-gi
 ```
+
+On Debian or Ubuntu the same tools are `libimage-exiftool-perl`, `wl-clipboard`, `gir1.2-gtk-4.0`, `gir1.2-webkit-6.0`, and `python3-gi`.
 
 A launcher can use `share/geophoto.desktop`. Set `Exec` to the absolute path of the `geophoto` script if `~/bin` is not on the graphical session's `PATH`.
 
@@ -49,15 +45,15 @@ A launcher can use `share/geophoto.desktop`. Set `Exec` to the absolute path of 
 
 `geophoto` opens the window. `--web` serves the same interface at `http://127.0.0.1:<port>/` without a window. The server listens only on localhost.
 
-Open a folder. Subfolders are included. JPEG, HEIC/HEIF, DNG, and other common photo and raw types are listed. Filters above the list are the date taken and a missing-geotag switch.
+Open a folder. Subfolders are included. JPEG, HEIC/HEIF, DNG, and other common photo and raw types are listed. Filters above the list are the date taken and a missing-geotag switch. Select shown selects the photos those filters leave visible.
 
 Select photos and drag them onto the map. The drop writes immediately: the same coordinates for the selection, plus elevation and city, state or province, country, and sublocation from that point. The panel on the right edits those fields and the country code. Apply writes the panel to the selection.
 
-Heading is true north, stored in `GPSImgDirection` with `GPSImgDirectionRef` = `T`. Type degrees in the panel, or drag the field around a selected photo's pin. The number and the field stay in step. Apply, a drop, or Assign writes that heading with the place.
+Heading is true north, stored in `GPSImgDirection` with `GPSImgDirectionRef` = `T`. Type degrees in the panel, or drag the field around a selected photo's pin. A click on the field does not change the bearing. The drag ends if the button is released outside the window. The number and the field stay in step. Apply, a drop, or Assign writes that heading with the place.
 
 If a selected photo already has GPS and the new point is different, GeoPhoto asks before overwriting. Skip leaves that file alone. Cancel writes nothing.
 
-Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. Pick one of the hits to zoom there. Assign, next to the search field, lists those same hits and writes the one you pick onto the selected photos, including the place names and elevation.
+Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. The result list stays inside the map and scrolls, so the photo list, the map, and the side panel stay reachable. Pick one of the hits to zoom there. Assign, next to the search field, lists those same hits and writes the one you pick onto the selected photos, including the place names and elevation.
 
 The map opens on Theme. The map control switches Street (OpenStreetMap), Terrain (OpenTopoMap), and Theme. Theme recolors the street tiles from the active Omarchy palette. Terrain keeps OpenTopoMap's own colors and can stay at the same close zoom as the other styles.
 
@@ -75,11 +71,11 @@ GPS is latitude, longitude, and altitude. Place names are city, state/province, 
 
 iPhone motion-photo HEICs are safer with ExifTool 13.49 or newer. Set `EXIFTOOL` to that binary if the system one is older. The window says so when it writes a HEIC with an older ExifTool.
 
-The first write to a file is copied to `~/.local/share/geophoto/backups`. Later writes leave that copy as it was.
+The first write to a file is copied to `~/.local/share/geophoto/backups`. Later writes leave that copy as it was. A new raw sidecar has no original file to keep.
 
 ### Immich
 
-Settings stores the server URL and API key in `~/.config/geophoto/settings.json` (mode 0600). The key is not in this repository.
+Settings stores the server URL and API key in `~/.config/geophoto/settings.json` (mode 0600). The key is not in this repository. Leave the key field blank to keep the saved key. Forget API key clears it.
 
 After a successful write, GeoPhoto calls Immich's asset job `refresh-metadata` for the matching assets. That is the per-asset metadata refresh. It is not the bulk "Missing" extraction job, which skips files Immich has already indexed. If the URL or key is empty, the file is still written and the status line says Immich was not refreshed.
 
@@ -87,7 +83,7 @@ If Immich sees a different path than this computer (a Docker mount, for example)
 
 ### Theme
 
-GeoPhoto reads the active Omarchy palette from `colors.toml` under `~/.config/omarchy`, preferring the theme linked from `current`. It uses `background`, `foreground`, and `accent`. The font comes from the Omarchy font setting, then the GTK font, then JetBrainsMono Nerd Font. `GEOPHOTO_COLORS` can point at a specific `colors.toml`.
+GeoPhoto reads the active Omarchy palette from `colors.toml` under `~/.config/omarchy`, preferring the theme linked from `current`. It uses `background`, `foreground`, and `accent`. The font comes from the Omarchy font setting, then the GTK font, then JetBrainsMono Nerd Font. `GEOPHOTO_COLORS` can point at a specific `colors.toml`. If no palette is found, the window uses an Everforest fallback.
 
 ## `geo`
 
@@ -105,9 +101,16 @@ Inside the REPL the prompt shows the format, provider, theme, and pick. A place 
 
 `auto` and `osm` ask Nominatim and Photon for eight hits each, at the same time. Nominatim's list stays in its order. A Photon hit within 100 m is labeled `osm+photon` and does not move Nominatim's point. Other Photon hits are appended. The list is cut at five. The star is the hit that is copied. Up-arrow history is `~/.cache/geo_history`.
 
-On Linux the coordinates are copied with `wl-copy`. On macOS the same command uses `pbcopy`. The place name is not copied.
+On Linux the coordinates are copied with `wl-copy`. On macOS the same command uses `pbcopy`. The place name is not copied. If the clipboard tool cannot run, the coordinates are still printed and the command exits 1.
 
 `/map` draws the hits on a Natural Earth 1:110m world. `/map zoom` fits them and draws state borders when the longitude span is under 90°.
+
+## Limits
+
+- Theme recolors the street tiles with a filter taken from the Omarchy background and accent. It is not a separate vector style. Terrain is left as OpenTopoMap draws it.
+- HEIC writes use EXIF and XMP, without IPTC. ExifTool older than 13.49 warns that iPhone motion photos want that version or newer.
+- Photon can fail on a network that closes its TLS connection. Nominatim still answers, and `osm` keeps those hits.
+- `wl-copy` needs a Wayland session. Without one, `geo` still prints the coordinates.
 
 ## Tests
 
