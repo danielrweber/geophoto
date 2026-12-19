@@ -2,6 +2,7 @@ import http.client
 import json
 import os
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -33,6 +34,14 @@ class ServerTests(unittest.TestCase):
         marker = 'name="geophoto-token" content="'
         start = page.index(marker) + len(marker)
         self.token = page[start : page.index('"', start)]
+
+    def _wait_until_idle(self):
+        for _ in range(100):
+            status, payload = self.request("/api/photos")
+            if status == 200 and not payload.get("scanning"):
+                return
+            time.sleep(0.02)
+        self.fail("scan did not finish")
 
     def tearDown(self):
         for key in ("GEOPHOTO_CONFIG_DIR", "GEOPHOTO_BACKUP_DIR", "GEOPHOTO_CACHE_DIR"):
@@ -239,6 +248,41 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(payload["written"], ["frame.jpg"])
         self.assertIn("could not reread", payload["message"])
         self.assertEqual(real(path).city, "Saved")
+        self._wait_until_idle()
+        listed = {photo["id"]: photo for photo in self.request("/api/photos")[1]["photos"]}
+        self.assertEqual(listed["frame.jpg"]["city"], "Saved")
+        self.assertTrue(listed["frame.jpg"]["has_gps"])
+        self.assertEqual(listed["frame.jpg"]["read_error"], "")
+
+    def test_a_reread_that_omits_a_file_still_updates_the_library(self):
+        folder = Path(self.tmp.name) / "omitted"
+        folder.mkdir()
+        path = folder / "frame.jpg"
+        Image.new("RGB", (12, 8), (4, 5, 6)).save(path, "JPEG", quality=85)
+        self.request("/api/open", {"path": str(folder)})
+        self._wait_until_idle()
+        calls = {"n": 0}
+
+        def omit_reread(paths):
+            calls["n"] += 1
+            if calls["n"] > 1:
+                return {}
+            from geophoto.metadata import read_many as real_read
+
+            return real_read(paths)
+
+        with mock.patch("geophoto.server.read_many", side_effect=omit_reread):
+            status, payload = self.request(
+                "/api/write",
+                {"ids": ["frame.jpg"], "lat": 8, "lon": 9, "city": "Saved", "overwrite": "ask"},
+            )
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["written"], ["frame.jpg"])
+        self.assertIn("could not reread frame.jpg", payload["message"])
+        listed = {photo["id"]: photo for photo in self.request("/api/photos")[1]["photos"]}
+        self.assertEqual(listed["frame.jpg"]["city"], "Saved")
+        self.assertAlmostEqual(listed["frame.jpg"]["lat"], 8)
+        self.assertEqual(listed["frame.jpg"]["read_error"], "")
 
 
 if __name__ == "__main__":

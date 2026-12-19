@@ -65,6 +65,23 @@ class LibraryScanTests(unittest.TestCase):
             self.assertTrue(snap["044.jpg"]["meta"])
             self.assertEqual(snap["044.jpg"]["city"], "Later")
             self.assertEqual(snap["044.jpg"]["read_error"], "")
+            self.assertIsNone(library.snapshot()["error"])
+
+    def test_a_scan_that_never_recovers_keeps_its_error(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "only.jpg").write_bytes(b"jpeg")
+            library = Library()
+
+            def fake_read(paths):
+                raise MetadataError("batch failed")
+
+            with mock.patch("geophoto.library.read_many", side_effect=fake_read):
+                library.open_folder(folder)
+                self._wait(library)
+            snap = library.snapshot()
+            self.assertEqual(snap["error"], "batch failed")
+            self.assertEqual(snap["photos"][0]["read_error"], "Could not read metadata.")
 
     def _wait(self, library: Library) -> None:
         for _ in range(100):

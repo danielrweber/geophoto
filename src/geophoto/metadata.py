@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 JPEG_EXT = {".jpg", ".jpeg", ".jpe", ".jfif"}
@@ -103,6 +103,33 @@ class GeoUpdate:
     @property
     def writes_gps(self) -> bool:
         return self.lat is not None and self.lon is not None
+
+
+def apply_written(info: GeoInfo, update: GeoUpdate) -> GeoInfo:
+    """The location left on a file after update is written.
+
+    Used when the write succeeded but a reread did not return the file, so the
+    library can show the new place instead of the pre-write record.
+    """
+    merged = replace(info)
+    if update.lat is not None and update.lon is not None:
+        merged.lat = update.lat
+        merged.lon = update.lon
+    if update.clear_altitude:
+        merged.altitude = None
+    elif update.write_altitude and update.altitude is not None:
+        merged.altitude = update.altitude
+    if update.clear_heading:
+        merged.heading = None
+        merged.heading_ref = None
+    elif update.write_heading and update.heading is not None:
+        merged.heading = 0.0 if update.heading == 360 else update.heading
+        merged.heading_ref = _direction_ref(update)
+    for field in ("city", "state", "country", "country_code", "sublocation"):
+        incoming = getattr(update, field)
+        if incoming is not None:
+            setattr(merged, field, incoming.strip())
+    return merged
 
 
 def exiftool_bin() -> str:

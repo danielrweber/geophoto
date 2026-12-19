@@ -13,6 +13,7 @@ let searchMarker = null;
 let photoLayer = null;
 let fitted = false;
 let openFolder = "";
+let libraryError = "";
 let tokenQuery = encodeURIComponent(TOKEN);
 
 const map = L.map("map", { zoomControl: true, worldCopyJump: true }).setView([20, 0], 2);
@@ -108,6 +109,17 @@ function setStatus(text, sticky = true) {
   box.textContent = text;
 }
 
+function noteLibraryError(error) {
+  const next = error || "";
+  const box = document.getElementById("status");
+  if (next && next !== libraryError) setStatus(next);
+  else if (!next && libraryError && box.textContent === libraryError) {
+    box.dataset.sticky = "0";
+    box.textContent = "";
+  }
+  libraryError = next;
+}
+
 async function applyTheme() {
   try {
     const { data } = await api("/api/theme");
@@ -185,6 +197,7 @@ async function refreshPhotos(schedule, keepDirty) {
     openFolder = data.folder || "";
     selected.clear();
     anchor = null;
+    libraryError = "";
     keepDirty = false;
   }
   photos.clear();
@@ -212,7 +225,7 @@ async function refreshPhotos(schedule, keepDirty) {
     fitted = true;
   }
   fillPanel(Boolean(keepDirty));
-  if (data.error) setStatus(data.error);
+  noteLibraryError(data.error);
   if (schedule || scanning) {
     window.clearTimeout(pollTimer);
     pollTimer = window.setTimeout(() => refreshPhotos(false, true), scanning ? 700 : 4000);

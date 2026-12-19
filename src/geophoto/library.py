@@ -141,6 +141,9 @@ class Library:
                 with self._lock:
                     if generation != self._generation:
                         return
+                    # A later batch recovered, so this error must not stay and
+                    # replace a status message from a write that happens next.
+                    self.error = None
                     for path in chunk:
                         rel = path.relative_to(folder).as_posix()
                         current = self._photos.get(rel)

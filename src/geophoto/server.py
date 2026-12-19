@@ -14,7 +14,7 @@ from geophoto.backup import BackupError
 from geophoto.geocode import GeocodeError, lookup
 from geophoto.immich import refresh_paths
 from geophoto.library import Library
-from geophoto.metadata import GeoUpdate, MetadataError, read_many
+from geophoto.metadata import GeoUpdate, MetadataError, apply_written, read_many
 from geophoto.reverse_geo import reverse_lookup
 from geophoto.settings import Settings, load_settings, save_settings
 from geophoto.tagging import PhotoRef, commit, plan_writes
@@ -284,15 +284,29 @@ def _handler(state: State):
                     failed.append({"id": photo.id, "error": str(exc)})
             if written:
                 paths = [state.library.resolve(rel) for rel in written]
+                written_by_id = {photo.id: photo for photo in plan.ready}
+                reread_failed = False
                 try:
                     infos = read_many(paths)
                 except MetadataError as exc:
                     infos = {}
+                    reread_failed = True
                     warnings.append(f"Wrote the files, but could not reread them: {exc}")
+                omitted: list[str] = []
                 for rel, path in zip(written, paths):
                     info = infos.get(str(path)) or infos.get(str(path.resolve()))
-                    if info is not None:
-                        state.library.update_info(rel, info)
+                    if info is None:
+                        source = written_by_id.get(rel)
+                        if source is None:
+                            continue
+                        info = apply_written(source.info, update)
+                        if not reread_failed:
+                            omitted.append(path.name)
+                    state.library.update_info(rel, info)
+                if omitted:
+                    warnings.append(
+                        "Wrote the files, but could not reread " + ", ".join(omitted) + "."
+                    )
             handled = set(written) | {item["id"] for item in failed} | set(unchanged)
             skipped = [photo.id for photo in photos if photo.id not in handled]
             immich_message = ""
