@@ -16,6 +16,7 @@ from PIL import Image
 from geophoto.geocode import Hit, LookupResult
 from geophoto.metadata import MetadataError, read_info
 from geophoto.server import serve
+from geophoto.tagging import commit
 
 
 class ServerTests(unittest.TestCase):
@@ -271,16 +272,32 @@ class ServerTests(unittest.TestCase):
 
             return real_read(paths)
 
+        real_commit = commit
+
+        def warned(path, update):
+            changed, warning = real_commit(path, update)
+            return changed, "This HEIC needs a newer ExifTool."
+
         with mock.patch("geophoto.server.read_many", side_effect=omit_reread):
-            status, payload = self.request(
-                "/api/write",
-                {"ids": ["frame.jpg"], "lat": 8, "lon": 9, "city": "Saved", "overwrite": "ask"},
-            )
+            with mock.patch("geophoto.server.commit", side_effect=warned):
+                status, payload = self.request(
+                    "/api/write",
+                    {
+                        "ids": ["frame.jpg"],
+                        "lat": 8,
+                        "lon": 9,
+                        "city": "Saved",
+                        "country_code": "sv",
+                        "overwrite": "ask",
+                    },
+                )
         self.assertEqual(status, 200, payload)
         self.assertEqual(payload["written"], ["frame.jpg"])
+        self.assertIn("This HEIC needs a newer ExifTool.", payload["message"])
         self.assertIn("could not reread frame.jpg", payload["message"])
         listed = {photo["id"]: photo for photo in self.request("/api/photos")[1]["photos"]}
         self.assertEqual(listed["frame.jpg"]["city"], "Saved")
+        self.assertEqual(listed["frame.jpg"]["country_code"], "SV")
         self.assertAlmostEqual(listed["frame.jpg"]["lat"], 8)
         self.assertEqual(listed["frame.jpg"]["read_error"], "")
 

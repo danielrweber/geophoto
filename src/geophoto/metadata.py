@@ -128,7 +128,8 @@ def apply_written(info: GeoInfo, update: GeoUpdate) -> GeoInfo:
     for field in ("city", "state", "country", "country_code", "sublocation"):
         incoming = getattr(update, field)
         if incoming is not None:
-            setattr(merged, field, incoming.strip())
+            text = incoming.strip()
+            setattr(merged, field, text.upper() if field == "country_code" else text)
     return merged
 
 

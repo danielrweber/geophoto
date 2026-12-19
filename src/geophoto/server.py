@@ -422,7 +422,7 @@ def _summary(written, skipped, failed, warnings, immich_message: str) -> str:
         detail = failed[0]["error"]
         parts.append(f"{len(failed)} failed: {detail}")
     if warnings:
-        parts.append(warnings[0])
+        parts.extend(warnings)
     if written and immich_message:
         parts.append(immich_message)
     return " ".join(parts)
