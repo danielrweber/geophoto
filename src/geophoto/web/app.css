@@ -316,7 +316,7 @@ dialog::backdrop { background: color-mix(in srgb, black 45%, transparent); }
 
 @media (max-width: 980px) {
   .workspace {
-    grid-template-columns: minmax(156px, 24%) minmax(0, 1fr) minmax(176px, 26%);
+    grid-template-columns: minmax(142px, 22%) minmax(0, 1fr) minmax(156px, 24%);
   }
   .sidebar, .inspector, .map-wrap { min-width: 0; }
   .inspector { padding: 8px; gap: 6px; }
