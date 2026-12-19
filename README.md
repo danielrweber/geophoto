@@ -53,7 +53,7 @@ Heading is true north, stored in `GPSImgDirection` with `GPSImgDirectionRef` = `
 
 If a selected photo already has GPS and the new point is different, GeoPhoto asks before overwriting. Skip leaves that file alone. Cancel writes nothing.
 
-Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. The result list stays inside the map and scrolls, so the photo list, the map, and the side panel stay reachable. Pick one of the hits to zoom there. Assign, next to the search field, lists those same hits and writes the one you pick onto the selected photos, including the place names and elevation.
+Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. The result list stays inside the map and scrolls, so the photo list, the map, and the side panel stay reachable. Pick one of the hits to zoom there. The list then closes, and the query stays in the search bar. Assign, next to the search field, lists those same hits and writes the one you pick onto the selected photos, including the place names and elevation.
 
 The map opens on Theme. The map control switches Street (OpenStreetMap), Terrain (OpenTopoMap), and Theme. Theme recolors the street tiles from the active Omarchy palette. Terrain keeps OpenTopoMap's own colors and can stay at the same close zoom as the other styles.
 

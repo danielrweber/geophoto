@@ -694,6 +694,9 @@ async function search() {
 }
 
 function chooseHit(hit) {
+  const box = document.getElementById("hits");
+  box.hidden = true;
+  box.replaceChildren();
   if (!searchMarker) {
     searchMarker = L.circleMarker([hit.lat, hit.lon], {
       radius: 9,

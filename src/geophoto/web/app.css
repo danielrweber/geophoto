@@ -198,6 +198,7 @@ input:focus, button:focus-visible {
   flex-direction: column;
   gap: 6px;
   min-height: 0;
+  padding: 4px;
   overflow: hidden;
 }
 
@@ -220,8 +221,22 @@ input:focus, button:focus-visible {
   filter: var(--map-filter);
 }
 
-#search-form { display: flex; gap: 6px; }
-#search { background: color-mix(in srgb, var(--bg) 92%, transparent); }
+#search-form {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 3px;
+}
+#search {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: auto;
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+}
+#search:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 
 .hits {
   background: color-mix(in srgb, var(--bg) 94%, var(--fg));
