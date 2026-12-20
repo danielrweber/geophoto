@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import io
 import os
+import shutil
 import subprocess
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -15,6 +17,10 @@ from PIL import Image, ImageOps
 from geophoto.metadata import GeoInfo, MetadataError, exiftool_bin, is_photo, read_many
 
 _SKIP_NAMES = {".geophoto-backup", ".geophoto"}
+_HEIF_EXT = {".heic", ".heif", ".hif", ".avif"}
+_THUMB_VERSION = "2"
+_LIST_EDGE = 256
+_MAX_EDGE = 960
 
 
 def cache_dir() -> Path:
@@ -88,14 +94,19 @@ class Library:
             current["read_error"] = ""
             current["revision"] = self._revision
 
-    def thumbnail(self, rel: str) -> bytes:
+    def thumbnail(self, rel: str, edge: int = _LIST_EDGE) -> bytes:
         path = self.resolve(rel)
+        edge = _clamp_edge(edge)
         stat = path.stat()
-        digest = hashlib.sha256(f"{path}:{stat.st_mtime_ns}:{stat.st_size}".encode()).hexdigest()
+        digest = hashlib.sha256(
+            f"{path}:{stat.st_mtime_ns}:{stat.st_size}:{edge}:{_THUMB_VERSION}".encode()
+        ).hexdigest()
         cached = cache_dir() / f"{digest}.jpg"
         if cached.is_file():
             return cached.read_bytes()
-        image = _make_thumb(path)
+        image, decoded = _make_thumb(path, edge)
+        if not decoded:
+            return image
         cached.parent.mkdir(parents=True, exist_ok=True)
         temporary = cached.with_name(f"{cached.stem}.{uuid.uuid4().hex}.partial")
         try:
@@ -233,20 +244,30 @@ def _kind(path: Path) -> str:
         return "image"
 
 
-def _make_thumb(path: Path) -> bytes:
+def _clamp_edge(edge: int) -> int:
+    try:
+        value = int(edge)
+    except (TypeError, ValueError):
+        return _LIST_EDGE
+    return max(32, min(value, _MAX_EDGE))
+
+
+def _make_thumb(path: Path, edge: int = _LIST_EDGE) -> tuple[bytes, bool]:
     raw = _open_image(path)
+    if raw is None:
+        raw = _open_heif(path)
     if raw is None:
         preview = _exif_preview(path)
         if preview:
             raw = _open_image_bytes(preview)
     if raw is None:
-        return _placeholder()
+        return _placeholder(), False
     raw = ImageOps.exif_transpose(raw)
-    raw.thumbnail((256, 256))
+    raw.thumbnail((edge, edge))
     frame = raw.convert("RGB")
     buffer = io.BytesIO()
     frame.save(buffer, "JPEG", quality=80)
-    return buffer.getvalue()
+    return buffer.getvalue(), True
 
 
 def _open_image(path: Path) -> Image.Image | None:
@@ -267,6 +288,68 @@ def _open_image_bytes(data: bytes) -> Image.Image | None:
         return None
 
 
+def _open_heif(path: Path) -> Image.Image | None:
+    if path.suffix.lower() not in _HEIF_EXT:
+        return None
+    opened = _open_heif_with_pillow(path)
+    if opened is not None:
+        return opened
+    opened = _convert_heif(path, "heif-convert")
+    if opened is not None:
+        return opened
+    return _convert_heif(path, "ffmpeg")
+
+
+def _open_heif_with_pillow(path: Path) -> Image.Image | None:
+    try:
+        from pillow_heif import register_heif_opener
+    except ImportError:
+        return None
+    try:
+        register_heif_opener()
+    except Exception:
+        return None
+    return _open_image(path)
+
+
+def _convert_heif(path: Path, tool: str) -> Image.Image | None:
+    binary = shutil.which(tool)
+    if not binary:
+        return None
+    with tempfile.TemporaryDirectory(prefix="geophoto-heif-") as temporary:
+        output = Path(temporary) / "preview.jpg"
+        if tool == "heif-convert":
+            command = [binary, "-q", "85", str(path), str(output)]
+        else:
+            command = [
+                binary,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(path),
+                "-frames:v",
+                "1",
+                str(output),
+            ]
+        try:
+            completed = subprocess.run(command, capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if completed.returncode != 0 and not output.is_file():
+            extras = sorted(Path(temporary).glob("*.jpg"))
+            if not extras:
+                return None
+            output = extras[0]
+        if not output.is_file():
+            extras = sorted(Path(temporary).glob("*.jpg"))
+            if not extras:
+                return None
+            output = extras[0]
+        return _open_image(output)
+
+
 def _exif_preview(path: Path) -> bytes | None:
     binary = exiftool_bin()
     for tag in ("-PreviewImage", "-JpgFromRaw", "-ThumbnailImage"):
@@ -279,7 +362,7 @@ def _exif_preview(path: Path) -> bytes | None:
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
-        if completed.returncode == 0 and completed.stdout.startswith(b"\xff\xd8"):
+        if completed.returncode == 0 and completed.stdout and _open_image_bytes(completed.stdout):
             return completed.stdout
     return None
 

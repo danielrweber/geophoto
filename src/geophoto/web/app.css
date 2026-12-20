@@ -77,6 +77,7 @@ input:focus, button:focus-visible {
 
 .top {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   padding: 10px 12px;
@@ -96,6 +97,30 @@ input:focus, button:focus-visible {
   display: grid;
   grid-template-columns: minmax(180px, 300px) minmax(0, 1fr) minmax(220px, 320px);
   min-height: 0;
+}
+
+.workspace.hide-left {
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 320px);
+}
+
+.workspace.hide-right {
+  grid-template-columns: minmax(180px, 300px) minmax(0, 1fr);
+}
+
+.workspace.hide-left.hide-right {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace.hide-left .sidebar,
+.workspace.hide-right .inspector {
+  display: none;
+}
+
+#toggle-photos[aria-pressed="false"],
+#toggle-selection[aria-pressed="false"] {
+  background: transparent;
+  border-color: var(--line);
+  color: var(--muted);
 }
 
 .sidebar, .inspector {
@@ -286,6 +311,39 @@ input:focus, button:focus-visible {
 .inspector h2, dialog h2 { margin: 0; font-size: 14px; font-weight: 650; }
 .inspector-actions, .dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 
+.selection-preview {
+  width: 100%;
+}
+
+.selection-preview img {
+  display: block;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--fg) 12%, var(--bg));
+}
+
+.selection-preview.single img {
+  height: auto;
+  max-height: 240px;
+  object-fit: contain;
+}
+
+.selection-preview.pile {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  margin-bottom: 4px;
+}
+
+.selection-preview.pile img {
+  position: absolute;
+  width: calc(100% - 28px);
+  height: calc(100% - 28px);
+  object-fit: cover;
+  box-shadow: 0 2px 8px color-mix(in srgb, black 35%, transparent);
+}
+
 #status {
   padding: 8px 12px;
   border-top: 1px solid var(--line);
@@ -323,6 +381,15 @@ dialog::backdrop { background: color-mix(in srgb, black 45%, transparent); }
 @media (max-width: 980px) {
   .workspace {
     grid-template-columns: minmax(142px, 22%) minmax(0, 1fr) minmax(156px, 24%);
+  }
+  .workspace.hide-left {
+    grid-template-columns: minmax(0, 1fr) minmax(156px, 24%);
+  }
+  .workspace.hide-right {
+    grid-template-columns: minmax(142px, 22%) minmax(0, 1fr);
+  }
+  .workspace.hide-left.hide-right {
+    grid-template-columns: minmax(0, 1fr);
   }
   .sidebar, .inspector, .map-wrap { min-width: 0; }
   .inspector { padding: 8px; gap: 6px; }

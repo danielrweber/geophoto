@@ -1,8 +1,14 @@
+import io
+import os
+import shutil
+import subprocess
 import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
+
+from PIL import Image
 
 from geophoto.library import Library
 from geophoto.metadata import GeoInfo, MetadataError
@@ -89,3 +95,59 @@ class LibraryScanTests(unittest.TestCase):
                 return
             time.sleep(0.02)
         self.fail("scan did not finish")
+
+
+class ThumbnailTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = Path(self.tmp.name) / "cache"
+        os.environ["GEOPHOTO_CACHE_DIR"] = str(self.cache)
+        self.addCleanup(lambda: os.environ.pop("GEOPHOTO_CACHE_DIR", None))
+
+    def test_jpeg_thumbnail_shows_the_photo(self):
+        folder = Path(self.tmp.name) / "jpeg"
+        folder.mkdir()
+        path = folder / "coast.jpg"
+        Image.new("RGB", (80, 60), (30, 140, 200)).save(path, "JPEG", quality=90)
+        library = Library()
+        library.folder = folder
+        thumb = Image.open(io.BytesIO(library.thumbnail("coast.jpg")))
+        self.assertGreater(thumb.size[0], 64)
+        self.assertGreater(thumb.size[1], 48)
+        pixel = thumb.getpixel((thumb.size[0] // 2, thumb.size[1] // 2))
+        self.assertGreater(pixel[2], pixel[0])
+
+    def test_heic_thumbnail_shows_the_photo(self):
+        if not shutil.which("heif-enc") or not shutil.which("heif-convert"):
+            self.skipTest("heif-enc and heif-convert are needed to make and read a HEIC")
+        folder = Path(self.tmp.name) / "heic"
+        folder.mkdir()
+        source = folder / "source.jpg"
+        Image.new("RGB", (120, 90), (220, 70, 50)).save(source, "JPEG", quality=90)
+        heic = folder / "shore.heic"
+        encoded = subprocess.run(
+            ["heif-enc", "-q", "80", str(source), "-o", str(heic)],
+            capture_output=True,
+            timeout=30,
+            check=False,
+        )
+        if encoded.returncode != 0 or not heic.is_file():
+            self.skipTest("this libheif build cannot encode a HEIC")
+        source.unlink()
+        library = Library()
+        library.folder = folder
+        thumb = Image.open(io.BytesIO(library.thumbnail("shore.heic")))
+        self.assertNotEqual(thumb.size, (64, 48))
+        pixel = thumb.getpixel((thumb.size[0] // 2, thumb.size[1] // 2))
+        self.assertGreater(pixel[0], pixel[2])
+
+    def test_an_unreadable_heic_is_not_cached_as_a_placeholder(self):
+        folder = Path(self.tmp.name) / "bad"
+        folder.mkdir()
+        (folder / "broken.heic").write_bytes(b"not a photo")
+        library = Library()
+        library.folder = folder
+        thumb = Image.open(io.BytesIO(library.thumbnail("broken.heic")))
+        self.assertEqual(thumb.size, (64, 48))
+        self.assertFalse(any(self.cache.glob("*.jpg")))

@@ -26,7 +26,7 @@ The first run of either command creates `.venv` in this directory, with access t
 ExifTool does the metadata writes. `wl-copy` puts `geo` coordinates on the Wayland clipboard:
 
 ```bash
-sudo pacman -S perl-image-exiftool wl-clipboard
+sudo pacman -S perl-image-exiftool wl-clipboard libheif
 ```
 
 The window is a GTK 4 / WebKitGTK client. On a Wayland session it is a native Wayland window. Hyprland draws the frame.
@@ -35,7 +35,7 @@ The window is a GTK 4 / WebKitGTK client. On a Wayland session it is a native Wa
 sudo pacman -S gtk4 webkitgtk-6.0 python-gobject
 ```
 
-On Debian or Ubuntu the same tools are `libimage-exiftool-perl`, `wl-clipboard`, `gir1.2-gtk-4.0`, `gir1.2-webkit-6.0`, and `python3-gi`.
+On Debian or Ubuntu the same tools are `libimage-exiftool-perl`, `wl-clipboard`, `gir1.2-gtk-4.0`, `gir1.2-webkit-6.0`, and `python3-gi`. HEIC and HEIF list previews also need `libheif-examples` and a HEVC decoder such as `libheif-plugin-libde265`.
 
 A launcher can use `share/geophoto.desktop`. Set `Exec` to the absolute path of the `geophoto` script if `~/bin` is not on the graphical session's `PATH`.
 
@@ -45,9 +45,9 @@ A launcher can use `share/geophoto.desktop`. Set `Exec` to the absolute path of 
 
 `geophoto` opens the window. `--web` serves the same interface at `http://127.0.0.1:<port>/` without a window. The server listens only on localhost.
 
-Open a folder. Subfolders are included. JPEG, HEIC/HEIF, DNG, and other common photo and raw types are listed. Filters above the list are the date taken and a missing-geotag switch. Select shown selects the photos those filters leave visible.
+Open a folder. Subfolders are included. JPEG, HEIC/HEIF, DNG, and other common photo and raw types are listed. Each row shows a preview. HEIC and HEIF previews are decoded with libheif (`heif-convert`) when Pillow cannot open the file. Filters above the list are the date taken and a missing-geotag switch. Select shown selects the photos those filters leave visible.
 
-Select photos and drag them onto the map. The drop writes immediately: the same coordinates for the selection, plus elevation and city, state or province, country, and sublocation from that point. The panel on the right edits those fields and the country code. Apply writes the panel to the selection.
+Photos and Selection in the top bar hide or show the left list and the right panel on their own. The map takes the freed space. Select photos and drag them onto the map. The drop writes immediately: the same coordinates for the selection, plus elevation and city, state or province, country, and sublocation from that point. When photos are selected, the right panel shows a preview at the top, the width of that panel. One photo shows that image. Several selected photos stack as a pile, with the most recently selected photo on top. The panel below the preview edits those fields and the country code. Apply writes the panel to the selection.
 
 Heading is true north, stored in `GPSImgDirection` with `GPSImgDirectionRef` = `T`. Type degrees in the panel, or drag the field around a selected photo's pin. A click on the field does not change the bearing. The drag ends if the button is released outside the window. The number and the field stay in step. Apply, a drop, or Assign writes that heading with the place.
 
@@ -111,6 +111,7 @@ On Linux the coordinates are copied with `wl-copy`. On macOS the same command us
 
 - Theme recolors the street tiles with a filter taken from the Omarchy background and accent. It is not a separate vector style. Terrain is left as OpenTopoMap draws it.
 - HEIC writes use EXIF and XMP, without IPTC. ExifTool older than 13.49 warns that iPhone motion photos want that version or newer.
+- HEIC and HEIF list previews need a decoder that can read the file, usually libheif with HEVC support. Without that decoder the row shows a plain placeholder.
 - Photon can fail on a network that closes its TLS connection. Nominatim still answers, and `osm` keeps those hits.
 - `wl-copy` needs a Wayland session. Without one, `geo` still prints the coordinates.
 

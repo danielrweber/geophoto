@@ -168,7 +168,14 @@ def _handler(state: State):
 
         def _thumb(self, query: dict) -> None:
             rel = (query.get("id") or [""])[0]
-            raw = state.library.thumbnail(rel)
+            edge = 256
+            raw_size = (query.get("size") or [""])[0]
+            if raw_size:
+                try:
+                    edge = int(raw_size)
+                except ValueError:
+                    edge = 256
+            raw = state.library.thumbnail(rel, edge)
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(raw)))

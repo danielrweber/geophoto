@@ -15,10 +15,12 @@
     <button id="open" type="button">Open folder</button>
     <input id="path" type="text" spellcheck="false" placeholder="Folder path, including subfolders" aria-label="Folder path">
     <button id="load" type="button">Load</button>
+    <button id="toggle-photos" type="button" aria-pressed="true" aria-controls="photo-sidebar">Photos</button>
+    <button id="toggle-selection" type="button" aria-pressed="true" aria-controls="selection-sidebar">Selection</button>
     <button id="settings-open" type="button">Settings</button>
   </header>
   <div class="workspace">
-    <aside class="sidebar">
+    <aside class="sidebar" id="photo-sidebar">
       <form id="filters" class="filters">
         <label>Date taken <input id="date-from" type="date" aria-label="Date taken from"></label>
         <label>to <input id="date-to" type="date" aria-label="Date taken to"></label>
@@ -48,7 +50,8 @@
         <button type="button" data-style="theme" aria-pressed="true">Theme</button>
       </div>
     </main>
-    <aside class="inspector">
+    <aside class="inspector" id="selection-sidebar">
+      <div id="selection-preview" class="selection-preview" hidden></div>
       <h2>Selection</h2>
       <p id="selection-label" class="hint">Select photos, then drop them, assign a search result, or edit the fields.</p>
       <label>Latitude <input id="lat" inputmode="decimal" autocomplete="off"></label>

@@ -101,6 +101,8 @@ document.getElementById("basemap").addEventListener("click", (event) => {
 });
 document.getElementById("apply").addEventListener("click", applySelection);
 document.getElementById("fill").addEventListener("click", fillFromPanel);
+document.getElementById("toggle-photos").addEventListener("click", () => toggleSidebar("left"));
+document.getElementById("toggle-selection").addEventListener("click", () => toggleSidebar("right"));
 document.getElementById("settings-open").addEventListener("click", openSettings);
 document.getElementById("settings-cancel").addEventListener("click", () => document.getElementById("settings").close());
 document.getElementById("settings-form").addEventListener("submit", saveSettings);
@@ -338,7 +340,7 @@ function rowFor(id, ids) {
   const img = document.createElement("img");
   img.alt = "";
   img.loading = "lazy";
-  img.src = `/api/thumb?id=${encodeURIComponent(id)}&token=${tokenQuery}`;
+  img.src = thumbUrl(id, 256);
   img.addEventListener("error", () => {
     const fallback = document.createElement("div");
     fallback.className = "thumb-fallback";
@@ -434,8 +436,63 @@ function refreshMarkerColors() {
   renderHeading();
 }
 
+function thumbUrl(id, size) {
+  return `/api/thumb?id=${encodeURIComponent(id)}&size=${size}&v=2&token=${tokenQuery}`;
+}
+
+function toggleSidebar(side) {
+  const workspace = document.querySelector(".workspace");
+  const hidden = workspace.classList.toggle(side === "left" ? "hide-left" : "hide-right");
+  const button = document.getElementById(side === "left" ? "toggle-photos" : "toggle-selection");
+  button.setAttribute("aria-pressed", hidden ? "false" : "true");
+  window.requestAnimationFrame(() => map.invalidateSize());
+}
+
+function previewIds() {
+  const visible = visibleIds().filter((id) => selected.has(id));
+  const ids = visible.length ? visible : [...selected].filter((id) => photos.has(id));
+  if (anchor && ids.includes(anchor)) {
+    return [...ids.filter((id) => id !== anchor), anchor];
+  }
+  return ids;
+}
+
+function renderPreview() {
+  const box = document.getElementById("selection-preview");
+  const ids = previewIds();
+  box.replaceChildren();
+  box.classList.remove("single", "pile");
+  if (!ids.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  if (ids.length === 1) {
+    box.classList.add("single");
+    const img = document.createElement("img");
+    img.alt = photos.get(ids[0]).name;
+    img.src = thumbUrl(ids[0], 720);
+    box.append(img);
+    return;
+  }
+  box.classList.add("pile");
+  const shown = ids.slice(-4);
+  shown.forEach((id, index) => {
+    const img = document.createElement("img");
+    img.alt = index === shown.length - 1 ? photos.get(id).name : "";
+    img.src = thumbUrl(id, 720);
+    const depth = shown.length - 1 - index;
+    img.style.left = `${depth * 10}px`;
+    img.style.top = `${depth * 10}px`;
+    img.style.zIndex = String(index + 1);
+    img.style.transform = depth ? `rotate(${depth % 2 ? -4 : 3}deg)` : "none";
+    box.append(img);
+  });
+}
+
 function fillPanel(keepDirty) {
   const items = [...selected].map((id) => photos.get(id)).filter(Boolean);
+  renderPreview();
   document.getElementById("selection-label").textContent = items.length
     ? `${items.length} selected`
     : "Select photos, then drop them, assign a search result, or edit the fields.";
