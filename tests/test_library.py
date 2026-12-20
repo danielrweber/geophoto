@@ -10,7 +10,7 @@ from unittest import mock
 
 from PIL import Image
 
-from geophoto.library import Library
+from geophoto.library import Library, _make_thumb
 from geophoto.metadata import GeoInfo, MetadataError
 
 
@@ -151,4 +151,21 @@ class ThumbnailTests(unittest.TestCase):
         thumb = Image.open(io.BytesIO(library.thumbnail("broken.heic")))
         self.assertEqual(thumb.size, (64, 48))
         self.assertFalse(library.render_thumbnail("broken.heic")[1])
+        self.assertFalse(any(self.cache.glob("*.jpg")))
+
+    def test_a_failed_thumbnail_is_not_decoded_again_immediately(self):
+        folder = Path(self.tmp.name) / "retry"
+        folder.mkdir()
+        (folder / "broken.heic").write_bytes(b"not a photo")
+        library = Library()
+        library.folder = folder
+        clock = {"now": 100.0}
+        with mock.patch("geophoto.library.time.monotonic", side_effect=lambda: clock["now"]):
+            with mock.patch("geophoto.library._make_thumb", wraps=_make_thumb) as make:
+                self.assertFalse(library.render_thumbnail("broken.heic")[1])
+                self.assertFalse(library.render_thumbnail("broken.heic")[1])
+                self.assertEqual(make.call_count, 1)
+                clock["now"] = 121.0
+                self.assertFalse(library.render_thumbnail("broken.heic")[1])
+                self.assertEqual(make.call_count, 2)
         self.assertFalse(any(self.cache.glob("*.jpg")))

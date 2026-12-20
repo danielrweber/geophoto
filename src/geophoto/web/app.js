@@ -8,6 +8,8 @@ let order = [];
 let anchor = null;
 let previewTop = null;
 let previewKey = "";
+let previewRetryTimer = 0;
+let selectionOrder = [];
 let scanning = false;
 let pollTimer = 0;
 let pendingWrite = null;
@@ -226,6 +228,7 @@ async function browse() {
     selected.clear();
     anchor = null;
     previewTop = null;
+    selectionOrder = [];
     openFolder = "";
     fitted = false;
     await refreshPhotos(true, false);
@@ -243,6 +246,7 @@ async function loadPath(path) {
     selected.clear();
     anchor = null;
     previewTop = null;
+    selectionOrder = [];
     openFolder = "";
     fitted = false;
     await refreshPhotos(true, false);
@@ -259,6 +263,7 @@ async function refreshPhotos(schedule, keepDirty) {
     selected.clear();
     anchor = null;
     previewTop = null;
+    selectionOrder = [];
     libraryError = "";
     keepDirty = false;
   }
@@ -271,6 +276,8 @@ async function refreshPhotos(schedule, keepDirty) {
   for (const id of [...selected]) {
     if (!photos.has(id)) selected.delete(id);
   }
+  selectionOrder = selectionOrder.filter((id) => selected.has(id));
+  if (previewTop && !selected.has(previewTop)) previewTop = lastSelectedId();
   scanning = Boolean(data.scanning);
   if (!photos.size) {
     document.getElementById("count").textContent = data.folder
@@ -384,17 +391,16 @@ function select(id, ids, event) {
     const start = ids.indexOf(anchor);
     const end = ids.indexOf(id);
     const [low, high] = start < end ? [start, end] : [end, start];
-    if (!event.ctrlKey && !event.metaKey) selected.clear();
-    for (let index = low; index <= high; index += 1) selected.add(ids[index]);
+    if (!event.ctrlKey && !event.metaKey) {
+      selected.clear();
+      selectionOrder = [];
+    }
+    for (let index = low; index <= high; index += 1) rememberSelected(ids[index]);
     previewTop = id;
   } else if (event.ctrlKey || event.metaKey) {
-    if (selected.has(id)) {
-      selected.delete(id);
-      if (previewTop === id) previewTop = lastSelectedId();
-    } else {
-      selected.add(id);
-      previewTop = id;
-    }
+    if (selected.has(id)) forgetSelected(id);
+    else rememberSelected(id);
+    previewTop = lastSelectedId();
     anchor = id;
   } else {
     selectOnly(id);
@@ -406,12 +412,28 @@ function select(id, ids, event) {
 
 function selectOnly(id) {
   selected.clear();
-  selected.add(id);
+  selectionOrder = [];
+  rememberSelected(id);
   anchor = id;
   previewTop = id;
 }
 
+function rememberSelected(id) {
+  selected.add(id);
+  selectionOrder = selectionOrder.filter((item) => item !== id);
+  selectionOrder.push(id);
+}
+
+function forgetSelected(id) {
+  selected.delete(id);
+  selectionOrder = selectionOrder.filter((item) => item !== id);
+}
+
 function lastSelectedId() {
+  for (let index = selectionOrder.length - 1; index >= 0; index -= 1) {
+    const id = selectionOrder[index];
+    if (selected.has(id) && photos.has(id)) return id;
+  }
   const ids = selectedIds();
   return ids.length ? ids[ids.length - 1] : null;
 }
@@ -426,8 +448,9 @@ function selectedIds() {
 
 function selectShown() {
   selected.clear();
+  selectionOrder = [];
   const ids = visibleIds();
-  for (const id of ids) selected.add(id);
+  for (const id of ids) rememberSelected(id);
   previewTop = ids.length ? ids[ids.length - 1] : null;
   renderList();
   renderMarkers();
@@ -475,6 +498,19 @@ function toggleSidebar(side) {
   window.requestAnimationFrame(() => map.invalidateSize());
 }
 
+function schedulePreviewRetry() {
+  previewKey = "";
+  window.clearTimeout(previewRetryTimer);
+  previewRetryTimer = window.setTimeout(() => renderPreview(), 2000);
+}
+
+function watchPreviewImage(img) {
+  img.addEventListener("error", schedulePreviewRetry);
+  img.addEventListener("load", () => {
+    if (img.naturalWidth > 0 && img.naturalWidth <= 64) schedulePreviewRetry();
+  });
+}
+
 function previewIds() {
   const ids = selectedIds();
   const top = previewTop && ids.includes(previewTop) ? previewTop : ids[ids.length - 1];
@@ -500,6 +536,7 @@ function renderPreview() {
     const img = document.createElement("img");
     img.alt = photos.get(ids[0]).name;
     img.src = thumbUrl(ids[0], 720);
+    watchPreviewImage(img);
     box.append(img);
     return;
   }
@@ -509,6 +546,7 @@ function renderPreview() {
     const img = document.createElement("img");
     img.alt = index === shown.length - 1 ? photos.get(id).name : "";
     img.src = thumbUrl(id, 720);
+    watchPreviewImage(img);
     const depth = shown.length - 1 - index;
     img.style.left = `${depth * 10}px`;
     img.style.top = `${depth * 10}px`;

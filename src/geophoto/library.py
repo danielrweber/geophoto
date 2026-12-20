@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -39,6 +40,7 @@ class Library:
         self._lock = threading.Lock()
         self._generation = 0
         self._revision = 0
+        self._failed_thumbs: dict[str, tuple[float, bytes]] = {}
 
     def open_folder(self, folder: Path) -> None:
         folder = folder.expanduser().resolve()
@@ -108,9 +110,14 @@ class Library:
         cached = cache_dir() / f"{digest}.jpg"
         if cached.is_file():
             return cached.read_bytes(), True
+        failed = self._failed_thumbs.get(digest)
+        if failed and time.monotonic() - failed[0] < 20:
+            return failed[1], False
         image, decoded = _make_thumb(path, edge)
         if not decoded:
+            self._failed_thumbs[digest] = (time.monotonic(), image)
             return image, False
+        self._failed_thumbs.pop(digest, None)
         cached.parent.mkdir(parents=True, exist_ok=True)
         temporary = cached.with_name(f"{cached.stem}.{uuid.uuid4().hex}.partial")
         try:
