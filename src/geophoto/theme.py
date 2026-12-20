@@ -129,10 +129,129 @@ def find_font() -> str:
     return DEFAULT_FONT
 
 
+MIN_TEXT_CONTRAST = 4.5
+_DARK_INK = "#1c1c1c"
+_LIGHT_INK = "#f4f1ea"
+
+
 def theme_payload() -> dict[str, str]:
-    palette = load_palette()
+    palette = readable_palette(load_palette())
     palette["font"] = find_font()
     return palette
+
+
+def readable_palette(palette: dict[str, str]) -> dict[str, str]:
+    """Keep the live theme colors, and replace text that would be too close to its surface."""
+    readable = dict(palette)
+    background = _hex(readable.get("background")) or EVERFOREST["background"]
+    mode = str(readable.get("mode") or "").strip().lower()
+    if mode not in {"light", "dark"}:
+        mode = "light" if _luminance(background) > 0.55 else "dark"
+    readable["mode"] = mode
+    readable["background"] = background
+
+    foreground = _hex(readable.get("foreground")) or ""
+    if not foreground or _contrast(foreground, background) < MIN_TEXT_CONTRAST:
+        foreground = _ink_for(background, mode)
+    readable["foreground"] = foreground
+
+    panel = _hex(readable.get("lighter_background")) or background
+    if _contrast(foreground, panel) < MIN_TEXT_CONTRAST:
+        panel = background
+    readable["lighter_background"] = panel
+
+    surfaces = (background, panel)
+    muted = _hex(readable.get("muted")) or ""
+    if not muted or any(_contrast(muted, surface) < MIN_TEXT_CONTRAST for surface in surfaces):
+        muted = _readable_muted(foreground, surfaces)
+    readable["muted"] = muted
+
+    field = _hex(readable.get("dark_background")) or background
+    if _contrast(foreground, field) < MIN_TEXT_CONTRAST:
+        field = background
+    readable["field"] = field
+
+    accent = _hex(readable.get("accent")) or foreground
+    readable["accent"] = accent
+    on_accent = background if _contrast(background, accent) >= MIN_TEXT_CONTRAST else _ink_for(accent, None)
+    if _contrast(on_accent, accent) < MIN_TEXT_CONTRAST:
+        on_accent = _DARK_INK if _contrast(_DARK_INK, accent) >= _contrast(_LIGHT_INK, accent) else _LIGHT_INK
+    readable["on_accent"] = on_accent
+    return readable
+
+
+def _readable_muted(foreground: str, surfaces: tuple[str, ...]) -> str:
+    for share in (0.78, 0.86, 0.94, 1.0):
+        candidate = _mix(foreground, surfaces[0], share)
+        if all(_contrast(candidate, surface) >= MIN_TEXT_CONTRAST for surface in surfaces):
+            return candidate
+    return foreground
+
+
+def _ink_for(background: str, mode: str | None) -> str:
+    if mode == "light":
+        preferred, other = _DARK_INK, _LIGHT_INK
+    elif mode == "dark":
+        preferred, other = _LIGHT_INK, _DARK_INK
+    else:
+        preferred, other = (_DARK_INK, _LIGHT_INK) if _luminance(background) > 0.55 else (_LIGHT_INK, _DARK_INK)
+    if _contrast(preferred, background) >= _contrast(other, background):
+        return preferred
+    return other
+
+
+def _hex(value: str | None) -> str:
+    if not value:
+        return ""
+    text = str(value).strip().strip('"').strip("'")
+    if not text.startswith("#"):
+        text = f"#{text}"
+    rgb = _rgb(text)
+    if rgb is None:
+        return ""
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+def _rgb(value: str) -> tuple[int, int, int] | None:
+    text = value.strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(char * 2 for char in text)
+    if len(text) != 6:
+        return None
+    try:
+        return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
+    except ValueError:
+        return None
+
+
+def _channel(value: int) -> float:
+    scaled = value / 255
+    if scaled <= 0.03928:
+        return scaled / 12.92
+    return ((scaled + 0.055) / 1.055) ** 2.4
+
+
+def _luminance(value: str) -> float:
+    rgb = _rgb(value)
+    if rgb is None:
+        return 0.0
+    red, green, blue = (_channel(part) for part in rgb)
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+
+def _contrast(first: str, second: str) -> float:
+    lighter = max(_luminance(first), _luminance(second))
+    darker = min(_luminance(first), _luminance(second))
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _mix(foreground: str, background: str, share: float) -> str:
+    front = _rgb(foreground)
+    back = _rgb(background)
+    if front is None or back is None:
+        return foreground
+    mixed = tuple(round(front[i] * share + back[i] * (1 - share)) for i in range(3))
+    return "#{:02x}{:02x}{:02x}".format(*mixed)
 
 
 def _flatten(data: dict, prefix: str = "") -> dict:

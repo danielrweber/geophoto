@@ -28,6 +28,23 @@ class Place:
     reverse_error: str | None = None
 
 
+def reverse_place(lat: float, lon: float) -> Place:
+    """Look up city, state, country, country code, and sublocation. Elevation is left alone."""
+    place = Place(lat=lat, lon=lon)
+    try:
+        filled = _reverse_nominatim(lat, lon)
+    except GeocodeError as exc:
+        place.reverse_error = str(exc)
+        return place
+    place.city = filled.city
+    place.state = filled.state
+    place.country = filled.country
+    place.country_code = filled.country_code
+    place.sublocation = filled.sublocation
+    place.display_name = filled.display_name
+    return place
+
+
 def reverse_lookup(lat: float, lon: float) -> Place:
     place = Place(lat=lat, lon=lon)
     with ThreadPoolExecutor(max_workers=2) as pool:

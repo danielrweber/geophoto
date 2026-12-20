@@ -2,7 +2,7 @@
 
 Geotag a folder of photos on a map, and look up coordinates from the terminal.
 
-The window follows the active Omarchy theme: background, foreground, and accent from `colors.toml`, and the desktop font (JetBrainsMono Nerd Font when that is what Omarchy is using). An open window picks up a theme change without a restart. The terminal command is `geo`.
+The window follows the active Omarchy theme: background, foreground, accent, and mode from `colors.toml`, and the desktop font (JetBrainsMono Nerd Font when that is what Omarchy is using). Labels, fields, and buttons use the theme foreground. If a theme color would sit too close to its background, GeoPhoto picks a contrasting color so the text stays readable. An open window picks up a theme change without a restart. The terminal command is `geo`.
 
 ## Install on Omarchy
 
@@ -47,13 +47,13 @@ A launcher can use `share/geophoto.desktop`. Set `Exec` to the absolute path of 
 
 Open a folder. Subfolders are included. JPEG, HEIC/HEIF, DNG, and other common photo and raw types are listed. Each row shows a preview. HEIC and HEIF previews are decoded with libheif (`heif-convert`) when Pillow cannot open the file. Filters above the list are the date taken and a missing-geotag switch. Select shown selects the photos those filters leave visible.
 
-Photos and Selection in the top bar hide or show the left list and the right panel on their own. The map takes the freed space. Select photos and drag them onto the map. The drop writes immediately: the same coordinates for the selection, plus elevation and city, state or province, country, and sublocation from that point. When photos are selected, the right panel shows a preview at the top, the width of that panel. One photo shows that image. Several selected photos stack as a pile, with the most recently selected photo on top. Removing that photo puts the previous recent selection back on top. The panel below the preview edits those fields and the country code. Apply writes the panel to the selection.
+Photos and Selection in the top bar hide or show the left list and the right panel on their own. The map takes the freed space. Select photos and drag them onto the map. The drop writes immediately: the same coordinates for the selection, plus elevation and city, state or province, country, country code, and sublocation from that point when the lookup has them. When photos are selected, the right panel shows a preview at the top, the width of that panel. One photo shows that image. Several selected photos stack as a pile, with the most recently selected photo on top. Removing that photo puts the previous recent selection back on top. The panel below the preview edits those fields and the country code. Apply writes the panel to the selection. Update place names looks up each selected photo's existing coordinates and writes those place fields without moving the pin and without asking to overwrite GPS. Photos with no coordinates are skipped.
 
 Heading is true north, stored in `GPSImgDirection` with `GPSImgDirectionRef` = `T`. Type degrees in the panel, or drag the field around a selected photo's pin. A click on the field does not change the bearing. The drag ends if the button is released outside the window. The number and the field stay in step. Apply, a drop, or Assign writes that heading with the place.
 
 If a selected photo already has GPS and the new point is different, GeoPhoto asks before overwriting. Skip leaves that file alone. Cancel writes nothing.
 
-Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. The result list stays inside the map and scrolls, so the photo list, the map, and the side panel stay reachable. Pick one of the hits to zoom there. The list then closes, and the query stays in the search bar. Assign, next to the search field, lists those same hits and writes the one you pick onto the selected photos, including the place names and elevation.
+Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. The result list stays inside the map and scrolls, so the photo list, the map, and the side panel stay reachable. Pick one of the hits to zoom there. The list then closes, and the query stays in the search bar. Assign, next to the search field, lists those same hits and writes the one you pick onto the selected photos, including elevation and city, state or province, country, country code, and sublocation when the lookup has them.
 
 The map opens on Theme. Settings can change that default to Street, Terrain, or Theme, and the choice is saved. The map control switches Street (OpenStreetMap), Terrain (OpenTopoMap), and Theme for the current window. Theme recolors the street tiles from the active Omarchy palette. Terrain keeps OpenTopoMap's own colors and can stay at the same close zoom as the other styles.
 
@@ -85,7 +85,7 @@ If Immich sees a different path than this computer (a Docker mount, for example)
 
 ### Theme
 
-GeoPhoto reads the live Omarchy palette from `~/.local/state/omarchy/current/theme/colors.toml`, then `~/.config/omarchy/current/theme/colors.toml`. If neither file is there, it looks under `~/.config/omarchy`, `~/.local/share/omarchy`, and `~/.local/state/omarchy`, preferring a path with `current`. It uses `background`, `foreground`, and `accent`. The open window checks that palette every few seconds, so a theme switch recolors the chrome and the Theme map without a restart. The font comes from the Omarchy font setting, then the GTK font, then JetBrainsMono Nerd Font. `GEOPHOTO_COLORS` can point at a specific `colors.toml`. If no palette is found, the window uses an Everforest fallback.
+GeoPhoto reads the live Omarchy palette from `~/.local/state/omarchy/current/theme/colors.toml`, then `~/.config/omarchy/current/theme/colors.toml`. If neither file is there, it looks under `~/.config/omarchy`, `~/.local/share/omarchy`, and `~/.local/state/omarchy`, preferring a path with `current`. It uses `background`, `foreground`, `accent`, and `mode`. Labels, fields, and buttons take the foreground. If the foreground, muted labels, or button text would be too close to the surface behind them, the window uses a contrasting color instead. The open window checks that palette every few seconds, so a theme switch recolors the chrome and the Theme map without a restart. The font comes from the Omarchy font setting, then the GTK font, then JetBrainsMono Nerd Font. `GEOPHOTO_COLORS` can point at a specific `colors.toml`. If no palette is found, the window uses an Everforest fallback.
 
 ## `geo`
 

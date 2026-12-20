@@ -107,6 +107,7 @@ document.getElementById("basemap").addEventListener("click", (event) => {
 });
 document.getElementById("apply").addEventListener("click", applySelection);
 document.getElementById("fill").addEventListener("click", fillFromPanel);
+document.getElementById("refresh-places").addEventListener("click", refreshPlaces);
 document.getElementById("toggle-photos").addEventListener("click", () => toggleSidebar("left"));
 document.getElementById("toggle-selection").addEventListener("click", () => toggleSidebar("right"));
 document.getElementById("settings-open").addEventListener("click", openSettings);
@@ -192,10 +193,20 @@ async function applyTheme() {
     if (data.muted) root.style.setProperty("--muted", data.muted);
     if (data.red) root.style.setProperty("--danger", data.red);
     if (data.lighter_background) root.style.setProperty("--panel", data.lighter_background);
+    if (data.field) root.style.setProperty("--field", data.field);
+    if (data.on_accent) root.style.setProperty("--on-accent", data.on_accent);
     if (data.selection) root.style.setProperty("--selection", data.selection);
     const font = String(data.font || "JetBrainsMono Nerd Font").replace(/["\\]/g, "");
     root.style.setProperty("--font", `"${font}", "JetBrainsMono Nerd Font", "JetBrains Mono", ui-monospace, monospace`);
-    root.style.colorScheme = luminance(data.background || "#2d353b") > 0.55 ? "light" : "dark";
+    const mode = String(data.mode || "").toLowerCase();
+    const scheme = mode === "light" || mode === "dark"
+      ? mode
+      : (luminance(data.background || "#2d353b") > 0.55 ? "light" : "dark");
+    root.style.colorScheme = scheme;
+    for (const input of document.querySelectorAll('input[type="date"]')) {
+      input.style.colorScheme = scheme;
+      input.style.color = data.foreground || "";
+    }
     root.style.setProperty("--map-filter", themeMapFilter(data.background, data.accent, data.mode));
     refreshMarkerColors();
   } catch (_error) {
@@ -916,6 +927,22 @@ async function fillFromPanel() {
       }
     }
     setStatus(data.reverse_error ? data.reverse_error : "Place fields filled. Apply writes them.");
+  } catch (error) {
+    setStatus(error.message);
+  }
+}
+
+async function refreshPlaces() {
+  const ids = [...selected];
+  if (!ids.length) {
+    setStatus("Select photos first.");
+    return;
+  }
+  setStatus("Looking up place names from the existing coordinates…");
+  try {
+    const { data } = await api("/api/refresh-places", { ids });
+    setStatus(data.message || "Place names updated.");
+    await refreshPhotos(false);
   } catch (error) {
     setStatus(error.message);
   }

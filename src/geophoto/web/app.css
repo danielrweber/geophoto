@@ -2,9 +2,11 @@
   --bg: #2d353b;
   --fg: #d3c6aa;
   --accent: #7fbbb3;
-  --muted: color-mix(in srgb, var(--fg) 62%, var(--bg));
+  --muted: color-mix(in srgb, var(--fg) 78%, var(--bg));
   --danger: #e67e80;
   --panel: color-mix(in srgb, var(--fg) 8%, var(--bg));
+  --field: color-mix(in srgb, var(--bg) 88%, var(--fg));
+  --on-accent: var(--bg);
   --selection: color-mix(in srgb, var(--accent) 28%, var(--bg));
   --line: color-mix(in srgb, var(--fg) 18%, var(--bg));
   --font: "JetBrainsMono Nerd Font", "JetBrainsMono NF", "JetBrains Mono", ui-monospace, monospace;
@@ -34,7 +36,8 @@ button, input, select {
 }
 
 select {
-  background: color-mix(in srgb, var(--bg) 82%, black);
+  background: var(--field);
+  color: var(--fg);
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 6px 8px;
@@ -56,14 +59,15 @@ button {
 
 button.primary {
   background: var(--accent);
-  color: var(--bg);
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 
 button:disabled { opacity: 0.45; cursor: default; }
 
 input {
-  background: color-mix(in srgb, var(--bg) 82%, black);
+  background: var(--field);
+  color: var(--fg);
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 6px 8px;
@@ -73,6 +77,32 @@ input {
 input:focus, button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+input[type="date"] {
+  color: var(--fg);
+  -webkit-text-fill-color: var(--fg);
+  color-scheme: inherit;
+}
+
+input[type="date"]::-webkit-datetime-edit,
+input[type="date"]::-webkit-datetime-edit-fields-wrapper,
+input[type="date"]::-webkit-datetime-edit-text,
+input[type="date"]::-webkit-datetime-edit-month-field,
+input[type="date"]::-webkit-datetime-edit-day-field,
+input[type="date"]::-webkit-datetime-edit-year-field {
+  color: var(--fg);
+  -webkit-text-fill-color: var(--fg);
+  opacity: 1;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator {
+  opacity: 0.85;
 }
 
 .top {
@@ -257,7 +287,7 @@ input:focus, button:focus-visible {
 
 .basemap button[aria-pressed="true"] {
   background: var(--accent);
-  color: var(--bg);
+  color: var(--on-accent);
   border-color: var(--accent);
 }
 
@@ -307,6 +337,13 @@ input:focus, button:focus-visible {
 .hits .hit-meta { display: block; color: var(--muted); font-size: 11px; }
 
 .hint { margin: 0; color: var(--muted); font-size: 12px; }
+
+.search .hint {
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  color: var(--fg);
+}
 
 .inspector h2, dialog h2 { margin: 0; font-size: 14px; font-weight: 650; }
 .inspector-actions, .dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }

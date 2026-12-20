@@ -8,7 +8,7 @@ from unittest import mock
 from geophoto.ascii_map import covers_land
 from geophoto.immich import refresh_paths
 from geophoto.settings import Settings, load_settings, save_settings
-from geophoto.theme import DEFAULT_FONT, find_colors_path, find_font, load_palette
+from geophoto.theme import DEFAULT_FONT, _contrast, find_colors_path, find_font, load_palette, readable_palette
 
 
 class MapTests(unittest.TestCase):
@@ -67,6 +67,43 @@ class ThemeTests(unittest.TestCase):
                     changed = load_palette()
             self.assertEqual(changed["background"], "#eff1f5")
             self.assertEqual(changed["mode"], "light")
+
+    def test_low_contrast_theme_text_is_replaced(self):
+        readable = readable_palette(
+            {
+                "background": "#eff1f5",
+                "foreground": "#e8e8e8",
+                "accent": "#efe8a0",
+                "muted": "#d0d4dc",
+                "lighter_background": "#dce0e8",
+                "dark_background": "#e6e9ef",
+                "mode": "light",
+            }
+        )
+        self.assertEqual(readable["mode"], "light")
+        self.assertNotEqual(readable["foreground"], "#e8e8e8")
+        self.assertGreaterEqual(_contrast(readable["foreground"], readable["background"]), 4.5)
+        self.assertGreaterEqual(_contrast(readable["muted"], readable["background"]), 4.5)
+        self.assertGreaterEqual(_contrast(readable["muted"], readable["lighter_background"]), 4.5)
+        self.assertGreaterEqual(_contrast(readable["on_accent"], readable["accent"]), 4.5)
+        self.assertGreaterEqual(_contrast(readable["foreground"], readable["field"]), 4.5)
+
+    def test_readable_latte_keeps_its_foreground_and_strengthens_muted(self):
+        readable = readable_palette(
+            {
+                "background": "#eff1f5",
+                "foreground": "#4c4f69",
+                "accent": "#1e66f5",
+                "muted": "#8c8fa1",
+                "lighter_background": "#dce0e8",
+                "dark_background": "#e6e9ef",
+                "mode": "light",
+            }
+        )
+        self.assertEqual(readable["foreground"], "#4c4f69")
+        self.assertNotEqual(readable["muted"], "#8c8fa1")
+        self.assertGreaterEqual(_contrast(readable["muted"], "#eff1f5"), 4.5)
+        self.assertGreaterEqual(_contrast(readable["muted"], "#dce0e8"), 4.5)
 
     def test_colors_override_still_wins_over_the_live_theme(self):
         with TemporaryDirectory() as temporary:

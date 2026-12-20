@@ -15,7 +15,7 @@ from geophoto.geocode import GeocodeError, lookup
 from geophoto.immich import refresh_paths
 from geophoto.library import Library
 from geophoto.metadata import GeoUpdate, MetadataError, apply_written, read_many
-from geophoto.reverse_geo import reverse_lookup
+from geophoto.reverse_geo import reverse_lookup, reverse_place
 from geophoto.settings import Settings, load_settings, normalize_map_style, save_settings
 from geophoto.tagging import PhotoRef, commit, plan_writes
 from geophoto.theme import theme_payload
@@ -106,6 +106,8 @@ def _handler(state: State):
                     self._reverse()
                 elif method == "POST" and path == "/api/write":
                     self._write()
+                elif method == "POST" and path == "/api/refresh-places":
+                    self._refresh_places()
                 elif method == "POST" and path == "/api/settings":
                     self._save_settings()
                 else:
@@ -331,6 +333,98 @@ def _handler(state: State):
                     "warnings": warnings,
                     "immich": immich_message,
                     "message": message,
+                },
+            )
+
+        def _refresh_places(self) -> None:
+            body = self._body()
+            ids = body.get("ids") or []
+            if not isinstance(ids, list) or not ids:
+                raise ValueError("Select at least one photo.")
+            resolved: list[tuple[str, Path]] = []
+            for rel in ids:
+                if not isinstance(rel, str):
+                    raise ValueError("A photo id was not a string.")
+                resolved.append((rel, state.library.resolve(rel)))
+            fresh = read_many([path for _, path in resolved])
+            written: list[str] = []
+            failed: list[dict] = []
+            skipped: list[str] = []
+            warnings: list[str] = []
+            cache: dict[tuple[float, float], object] = {}
+            for rel, path in resolved:
+                info = fresh.get(str(path)) or fresh.get(str(path.resolve()))
+                if info is None:
+                    failed.append({"id": rel, "error": f"Could not read {path.name}, so it was not written."})
+                    continue
+                if not info.has_gps:
+                    skipped.append(rel)
+                    continue
+                key = (round(info.lat or 0.0, 6), round(info.lon or 0.0, 6))
+                place = cache.get(key)
+                if place is None:
+                    place = reverse_place(info.lat, info.lon)
+                    cache[key] = place
+                if place.reverse_error:
+                    failed.append({"id": rel, "error": place.reverse_error})
+                    continue
+                update = GeoUpdate(
+                    city=place.city,
+                    state=place.state,
+                    country=place.country,
+                    country_code=place.country_code,
+                    sublocation=place.sublocation,
+                )
+                try:
+                    changed, warning = commit(path, update)
+                    if warning:
+                        warnings.append(f"{path.name}: {warning}")
+                    if not changed:
+                        continue
+                    written.append(rel)
+                    state.library.update_info(rel, apply_written(info, update))
+                except (MetadataError, BackupError, OSError, ValueError) as exc:
+                    failed.append({"id": rel, "error": str(exc)})
+            if written:
+                paths = [state.library.resolve(rel) for rel in written]
+                try:
+                    infos = read_many(paths)
+                except MetadataError as exc:
+                    infos = {}
+                    warnings.append(f"Wrote the files, but could not reread them: {exc}")
+                for rel, path in zip(written, paths):
+                    info = infos.get(str(path)) or infos.get(str(path.resolve()))
+                    if info is not None:
+                        state.library.update_info(rel, info)
+            immich_message = ""
+            if written:
+                settings = load_settings()
+                immich = refresh_paths([state.library.resolve(rel) for rel in written], settings)
+                immich_message = immich.message
+            parts: list[str] = []
+            if written:
+                parts.append(f"Updated place names on {len(written)} {'file' if len(written) == 1 else 'files'}.")
+            elif not failed:
+                parts.append("Nothing written.")
+            if skipped:
+                parts.append(
+                    f"Skipped {len(skipped)} {'file' if len(skipped) == 1 else 'files'} with no coordinates."
+                )
+            if failed:
+                parts.append(f"{len(failed)} failed: {failed[0]['error']}")
+            if warnings:
+                parts.extend(warnings)
+            if written and immich_message:
+                parts.append(immich_message)
+            self._json(
+                200,
+                {
+                    "written": written,
+                    "skipped": skipped,
+                    "failed": failed,
+                    "warnings": warnings,
+                    "immich": immich_message,
+                    "message": " ".join(parts),
                 },
             )
 

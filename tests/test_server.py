@@ -308,6 +308,55 @@ class ServerTests(unittest.TestCase):
         self.assertAlmostEqual(listed["frame.jpg"]["lat"], 8)
         self.assertEqual(listed["frame.jpg"]["read_error"], "")
 
+    def test_refresh_places_updates_locality_without_moving_gps(self):
+        from geophoto.metadata import GeoUpdate, write_geo
+        from geophoto.reverse_geo import Place
+
+        folder = Path(self.tmp.name) / "refresh"
+        folder.mkdir()
+        tagged = folder / "tagged.jpg"
+        plain = folder / "plain.jpg"
+        Image.new("RGB", (20, 14), (3, 6, 9)).save(tagged, "JPEG", quality=85)
+        Image.new("RGB", (20, 14), (9, 6, 3)).save(plain, "JPEG", quality=85)
+        write_geo(
+            tagged,
+            GeoUpdate(lat=13.794185, lon=-88.89653, city="Old", state="Old", country="Old", country_code="XX"),
+        )
+        self.request("/api/open", {"path": str(folder)})
+        self._wait_until_idle()
+
+        place = Place(
+            lat=13.794185,
+            lon=-88.89653,
+            city="Ilobasco",
+            state="Cabañas",
+            country="El Salvador",
+            country_code="SV",
+            sublocation="",
+        )
+        with mock.patch("geophoto.server.reverse_place", return_value=place) as lookup_place:
+            status, payload = self.request("/api/refresh-places", {"ids": ["tagged.jpg", "plain.jpg"]})
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(payload["written"], ["tagged.jpg"])
+        self.assertEqual(payload["skipped"], ["plain.jpg"])
+        lookup_place.assert_called_once()
+        info = read_info(tagged)
+        self.assertAlmostEqual(info.lat, 13.794185, places=5)
+        self.assertAlmostEqual(info.lon, -88.89653, places=5)
+        self.assertEqual(info.city, "Ilobasco")
+        self.assertEqual(info.state, "Cabañas")
+        self.assertEqual(info.country, "El Salvador")
+        self.assertEqual(info.country_code, "SV")
+        self.assertFalse(read_info(plain).has_gps)
+
+        status, confirm = self.request(
+            "/api/write",
+            {"ids": ["tagged.jpg"], "lat": 1, "lon": 2, "overwrite": "ask"},
+        )
+        self.assertEqual(status, 409)
+        self.assertTrue(confirm["need_confirm"])
+        self.assertAlmostEqual(read_info(tagged).lat, 13.794185, places=5)
+
     def test_placeholder_thumbnails_are_not_browser_cached(self):
         folder = Path(self.tmp.name) / "broken"
         folder.mkdir()

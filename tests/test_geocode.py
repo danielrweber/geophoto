@@ -9,6 +9,7 @@ from geophoto.geocode import (
     lookup,
     merge_osm,
 )
+from geophoto.reverse_geo import reverse_place
 
 
 def _response(payload):
@@ -131,6 +132,44 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(result.provider, "google")
         self.assertEqual(result.hits[0].source, "google")
         self.assertEqual(result.hits[0].kind, "country, political")
+
+    def test_reverse_place_reads_city_state_country_code_and_sublocation(self):
+        payload = {
+            "display_name": "Historic Center, San Salvador, El Salvador",
+            "address": {
+                "city": "San Salvador",
+                "state": "San Salvador",
+                "country": "El Salvador",
+                "country_code": "sv",
+                "suburb": "Centro",
+            },
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload):
+            place = reverse_place(13.6989, -89.1914)
+        self.assertEqual(place.city, "San Salvador")
+        self.assertEqual(place.state, "San Salvador")
+        self.assertEqual(place.country, "El Salvador")
+        self.assertEqual(place.country_code, "SV")
+        self.assertEqual(place.sublocation, "Centro")
+        self.assertIsNone(place.reverse_error)
+
+    def test_reverse_place_uses_town_when_city_is_missing(self):
+        payload = {
+            "display_name": "Ilobasco, Cabañas, El Salvador",
+            "address": {
+                "town": "Ilobasco",
+                "state": "Cabañas",
+                "country": "El Salvador",
+                "country_code": "sv",
+            },
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload):
+            place = reverse_place(13.794185, -88.89653)
+        self.assertEqual(place.city, "Ilobasco")
+        self.assertEqual(place.state, "Cabañas")
+        self.assertEqual(place.country, "El Salvador")
+        self.assertEqual(place.country_code, "SV")
+        self.assertEqual(place.sublocation, "")
 
     def test_google_without_a_key_is_an_error(self):
         with mock.patch.dict("os.environ", {"GOOGLE_MAPS_API_KEY": ""}, clear=False):
