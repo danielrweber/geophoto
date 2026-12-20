@@ -346,7 +346,18 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 }
 
 .inspector h2, dialog h2 { margin: 0; font-size: 14px; font-weight: 650; }
-.inspector-actions, .dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.dialog-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+
+.inspector-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.inspector-actions button {
+  width: 100%;
+}
 
 .selection-preview {
   width: 100%;

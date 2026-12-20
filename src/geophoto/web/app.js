@@ -926,7 +926,15 @@ async function fillFromPanel() {
         input.dataset.mixed = "0";
       }
     }
-    setStatus(data.reverse_error ? data.reverse_error : "Place fields filled. Apply writes them.");
+    if (data.reverse_error && data.elevation_error) {
+      setStatus(data.reverse_error);
+    } else if (data.reverse_error) {
+      setStatus(`${data.reverse_error} Elevation was filled. Apply writes the panel.`);
+    } else if (data.elevation_error) {
+      setStatus("Place fields filled. Elevation was not found. Apply writes the panel.");
+    } else {
+      setStatus("Place fields and elevation filled. Apply writes them.");
+    }
   } catch (error) {
     setStatus(error.message);
   }
