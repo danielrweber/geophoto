@@ -346,6 +346,7 @@ def _handler(state: State):
                 if not isinstance(rel, str):
                     raise ValueError("A photo id was not a string.")
                 resolved.append((rel, state.library.resolve(rel)))
+            paths_by_id = {rel: path for rel, path in resolved}
             fresh = read_many([path for _, path in resolved])
             written: list[str] = []
             failed: list[dict] = []
@@ -369,12 +370,15 @@ def _handler(state: State):
                     failed.append({"id": rel, "error": place.reverse_error})
                     continue
                 update = GeoUpdate(
-                    city=place.city,
-                    state=place.state,
-                    country=place.country,
-                    country_code=place.country_code,
-                    sublocation=place.sublocation,
+                    city=place.city or None,
+                    state=place.state or None,
+                    country=place.country or None,
+                    country_code=place.country_code or None,
+                    sublocation=place.sublocation or None,
                 )
+                if all(getattr(update, field) is None for field in ("city", "state", "country", "country_code", "sublocation")):
+                    failed.append({"id": rel, "error": "The lookup returned no place names."})
+                    continue
                 try:
                     changed, warning = commit(path, update)
                     if warning:
@@ -386,7 +390,7 @@ def _handler(state: State):
                 except (MetadataError, BackupError, OSError, ValueError) as exc:
                     failed.append({"id": rel, "error": str(exc)})
             if written:
-                paths = [state.library.resolve(rel) for rel in written]
+                paths = [paths_by_id[rel] for rel in written]
                 try:
                     infos = read_many(paths)
                 except MetadataError as exc:
@@ -399,7 +403,7 @@ def _handler(state: State):
             immich_message = ""
             if written:
                 settings = load_settings()
-                immich = refresh_paths([state.library.resolve(rel) for rel in written], settings)
+                immich = refresh_paths([paths_by_id[rel] for rel in written], settings)
                 immich_message = immich.message
             parts: list[str] = []
             if written:

@@ -97,6 +97,7 @@ class ThemeTests(unittest.TestCase):
                 "muted": "#8c8fa1",
                 "lighter_background": "#dce0e8",
                 "dark_background": "#e6e9ef",
+                "selection": "#ccd0da",
                 "mode": "light",
             }
         )
@@ -104,6 +105,20 @@ class ThemeTests(unittest.TestCase):
         self.assertNotEqual(readable["muted"], "#8c8fa1")
         self.assertGreaterEqual(_contrast(readable["muted"], "#eff1f5"), 4.5)
         self.assertGreaterEqual(_contrast(readable["muted"], "#dce0e8"), 4.5)
+        self.assertGreaterEqual(_contrast(readable["muted"], readable["selection"]), 4.5)
+
+    def test_mid_accent_uses_black_or_white_when_soft_ink_is_still_weak(self):
+        readable = readable_palette(
+            {
+                "background": "#f4f4f4",
+                "foreground": "#222222",
+                "accent": "#767676",
+                "muted": "#444444",
+                "mode": "light",
+            }
+        )
+        self.assertIn(readable["on_accent"], {"#000000", "#ffffff"})
+        self.assertGreaterEqual(_contrast(readable["on_accent"], "#767676"), 4.5)
 
     def test_colors_override_still_wins_over_the_live_theme(self):
         with TemporaryDirectory() as temporary:

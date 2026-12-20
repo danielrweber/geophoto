@@ -320,7 +320,15 @@ class ServerTests(unittest.TestCase):
         Image.new("RGB", (20, 14), (9, 6, 3)).save(plain, "JPEG", quality=85)
         write_geo(
             tagged,
-            GeoUpdate(lat=13.794185, lon=-88.89653, city="Old", state="Old", country="Old", country_code="XX"),
+            GeoUpdate(
+                lat=13.794185,
+                lon=-88.89653,
+                city="Old",
+                state="Old",
+                country="Old",
+                country_code="XX",
+                sublocation="Kept spot",
+            ),
         )
         self.request("/api/open", {"path": str(folder)})
         self._wait_until_idle()
@@ -347,6 +355,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(info.state, "Cabañas")
         self.assertEqual(info.country, "El Salvador")
         self.assertEqual(info.country_code, "SV")
+        self.assertEqual(info.sublocation, "Kept spot")
         self.assertFalse(read_info(plain).has_gps)
 
         status, confirm = self.request(

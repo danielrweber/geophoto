@@ -160,7 +160,12 @@ def readable_palette(palette: dict[str, str]) -> dict[str, str]:
         panel = background
     readable["lighter_background"] = panel
 
-    surfaces = (background, panel)
+    accent = _hex(readable.get("accent")) or foreground
+    readable["accent"] = accent
+    selection = _hex(readable.get("selection")) or _mix(accent, background, 0.28)
+    readable["selection"] = selection
+
+    surfaces = (background, panel, selection)
     muted = _hex(readable.get("muted")) or ""
     if not muted or any(_contrast(muted, surface) < MIN_TEXT_CONTRAST for surface in surfaces):
         muted = _readable_muted(foreground, surfaces)
@@ -171,11 +176,9 @@ def readable_palette(palette: dict[str, str]) -> dict[str, str]:
         field = background
     readable["field"] = field
 
-    accent = _hex(readable.get("accent")) or foreground
-    readable["accent"] = accent
-    on_accent = background if _contrast(background, accent) >= MIN_TEXT_CONTRAST else _ink_for(accent, None)
+    on_accent = background if _contrast(background, accent) >= MIN_TEXT_CONTRAST else _best_ink(accent)
     if _contrast(on_accent, accent) < MIN_TEXT_CONTRAST:
-        on_accent = _DARK_INK if _contrast(_DARK_INK, accent) >= _contrast(_LIGHT_INK, accent) else _LIGHT_INK
+        on_accent = _best_ink(accent)
     readable["on_accent"] = on_accent
     return readable
 
@@ -195,9 +198,16 @@ def _ink_for(background: str, mode: str | None) -> str:
         preferred, other = _LIGHT_INK, _DARK_INK
     else:
         preferred, other = (_DARK_INK, _LIGHT_INK) if _luminance(background) > 0.55 else (_LIGHT_INK, _DARK_INK)
-    if _contrast(preferred, background) >= _contrast(other, background):
+    if _contrast(preferred, background) >= MIN_TEXT_CONTRAST:
         return preferred
-    return other
+    if _contrast(other, background) >= MIN_TEXT_CONTRAST:
+        return other
+    return _best_ink(background)
+
+
+def _best_ink(background: str) -> str:
+    candidates = (_DARK_INK, _LIGHT_INK, "#000000", "#ffffff")
+    return max(candidates, key=lambda ink: _contrast(ink, background))
 
 
 def _hex(value: str | None) -> str:
