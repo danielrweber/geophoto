@@ -175,11 +175,11 @@ def _handler(state: State):
                     edge = int(raw_size)
                 except ValueError:
                     edge = 256
-            raw = state.library.thumbnail(rel, edge)
+            raw, decoded = state.library.render_thumbnail(rel, edge)
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Content-Length", str(len(raw)))
-            self.send_header("Cache-Control", "private, max-age=86400")
+            self.send_header("Cache-Control", "private, max-age=86400" if decoded else "no-store")
             self.end_headers()
             self.wfile.write(raw)
 

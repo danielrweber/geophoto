@@ -308,6 +308,25 @@ class ServerTests(unittest.TestCase):
         self.assertAlmostEqual(listed["frame.jpg"]["lat"], 8)
         self.assertEqual(listed["frame.jpg"]["read_error"], "")
 
+    def test_placeholder_thumbnails_are_not_browser_cached(self):
+        folder = Path(self.tmp.name) / "broken"
+        folder.mkdir()
+        (folder / "broken.heic").write_bytes(b"not a photo")
+        Image.new("RGB", (24, 16), (9, 8, 7)).save(folder / "ok.jpg", "JPEG", quality=85)
+        status, opened = self.request("/api/open", {"path": str(folder)})
+        self.assertEqual(status, 200, opened)
+        self._wait_until_idle()
+
+        def headers_for(photo_id):
+            query = urllib.parse.urlencode({"id": photo_id, "token": self.token})
+            req = urllib.request.Request(self.url.rstrip("/") + "/api/thumb?" + query)
+            with urllib.request.urlopen(req, timeout=20) as response:
+                response.read()
+                return response.headers.get("Cache-Control")
+
+        self.assertEqual(headers_for("ok.jpg"), "private, max-age=86400")
+        self.assertEqual(headers_for("broken.heic"), "no-store")
+
 
 if __name__ == "__main__":
     unittest.main()

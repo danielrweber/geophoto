@@ -6,6 +6,8 @@ const photos = new Map();
 const selected = new Set();
 let order = [];
 let anchor = null;
+let previewTop = null;
+let previewKey = "";
 let scanning = false;
 let pollTimer = 0;
 let pendingWrite = null;
@@ -223,6 +225,7 @@ async function browse() {
     document.getElementById("path").value = data.path;
     selected.clear();
     anchor = null;
+    previewTop = null;
     openFolder = "";
     fitted = false;
     await refreshPhotos(true, false);
@@ -239,6 +242,7 @@ async function loadPath(path) {
     await api("/api/open", { path: folder });
     selected.clear();
     anchor = null;
+    previewTop = null;
     openFolder = "";
     fitted = false;
     await refreshPhotos(true, false);
@@ -254,6 +258,7 @@ async function refreshPhotos(schedule, keepDirty) {
     openFolder = data.folder || "";
     selected.clear();
     anchor = null;
+    previewTop = null;
     libraryError = "";
     keepDirty = false;
   }
@@ -381,9 +386,15 @@ function select(id, ids, event) {
     const [low, high] = start < end ? [start, end] : [end, start];
     if (!event.ctrlKey && !event.metaKey) selected.clear();
     for (let index = low; index <= high; index += 1) selected.add(ids[index]);
+    previewTop = id;
   } else if (event.ctrlKey || event.metaKey) {
-    if (selected.has(id)) selected.delete(id);
-    else selected.add(id);
+    if (selected.has(id)) {
+      selected.delete(id);
+      if (previewTop === id) previewTop = lastSelectedId();
+    } else {
+      selected.add(id);
+      previewTop = id;
+    }
     anchor = id;
   } else {
     selectOnly(id);
@@ -397,11 +408,27 @@ function selectOnly(id) {
   selected.clear();
   selected.add(id);
   anchor = id;
+  previewTop = id;
+}
+
+function lastSelectedId() {
+  const ids = selectedIds();
+  return ids.length ? ids[ids.length - 1] : null;
+}
+
+function selectedIds() {
+  const ids = order.filter((id) => selected.has(id));
+  for (const id of selected) {
+    if (photos.has(id) && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
 }
 
 function selectShown() {
   selected.clear();
-  for (const id of visibleIds()) selected.add(id);
+  const ids = visibleIds();
+  for (const id of ids) selected.add(id);
+  previewTop = ids.length ? ids[ids.length - 1] : null;
   renderList();
   renderMarkers();
   fillPanel();
@@ -449,17 +476,18 @@ function toggleSidebar(side) {
 }
 
 function previewIds() {
-  const visible = visibleIds().filter((id) => selected.has(id));
-  const ids = visible.length ? visible : [...selected].filter((id) => photos.has(id));
-  if (anchor && ids.includes(anchor)) {
-    return [...ids.filter((id) => id !== anchor), anchor];
-  }
+  const ids = selectedIds();
+  const top = previewTop && ids.includes(previewTop) ? previewTop : ids[ids.length - 1];
+  if (top) return [...ids.filter((id) => id !== top), top];
   return ids;
 }
 
 function renderPreview() {
   const box = document.getElementById("selection-preview");
   const ids = previewIds();
+  const key = ids.join("\n");
+  if (key === previewKey) return;
+  previewKey = key;
   box.replaceChildren();
   box.classList.remove("single", "pile");
   if (!ids.length) {

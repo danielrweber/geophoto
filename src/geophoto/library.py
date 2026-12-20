@@ -95,6 +95,10 @@ class Library:
             current["revision"] = self._revision
 
     def thumbnail(self, rel: str, edge: int = _LIST_EDGE) -> bytes:
+        image, _decoded = self.render_thumbnail(rel, edge)
+        return image
+
+    def render_thumbnail(self, rel: str, edge: int = _LIST_EDGE) -> tuple[bytes, bool]:
         path = self.resolve(rel)
         edge = _clamp_edge(edge)
         stat = path.stat()
@@ -103,10 +107,10 @@ class Library:
         ).hexdigest()
         cached = cache_dir() / f"{digest}.jpg"
         if cached.is_file():
-            return cached.read_bytes()
+            return cached.read_bytes(), True
         image, decoded = _make_thumb(path, edge)
         if not decoded:
-            return image
+            return image, False
         cached.parent.mkdir(parents=True, exist_ok=True)
         temporary = cached.with_name(f"{cached.stem}.{uuid.uuid4().hex}.partial")
         try:
@@ -114,7 +118,7 @@ class Library:
             os.replace(temporary, cached)
         finally:
             temporary.unlink(missing_ok=True)
-        return image
+        return image, True
 
     def _scan(self, folder: Path, generation: int) -> None:
         try:

@@ -150,4 +150,5 @@ class ThumbnailTests(unittest.TestCase):
         library.folder = folder
         thumb = Image.open(io.BytesIO(library.thumbnail("broken.heic")))
         self.assertEqual(thumb.size, (64, 48))
+        self.assertFalse(library.render_thumbnail("broken.heic")[1])
         self.assertFalse(any(self.cache.glob("*.jpg")))
