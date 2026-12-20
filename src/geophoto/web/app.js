@@ -9,6 +9,7 @@ let anchor = null;
 let previewTop = null;
 let previewKey = "";
 let previewRetryTimer = 0;
+let previewObjectUrls = [];
 let selectionOrder = [];
 let scanning = false;
 let pollTimer = 0;
@@ -396,6 +397,7 @@ function select(id, ids, event) {
       selectionOrder = [];
     }
     for (let index = low; index <= high; index += 1) rememberSelected(ids[index]);
+    rememberSelected(id);
     previewTop = id;
   } else if (event.ctrlKey || event.metaKey) {
     if (selected.has(id)) forgetSelected(id);
@@ -504,11 +506,31 @@ function schedulePreviewRetry() {
   previewRetryTimer = window.setTimeout(() => renderPreview(), 2000);
 }
 
-function watchPreviewImage(img) {
-  img.addEventListener("error", schedulePreviewRetry);
-  img.addEventListener("load", () => {
-    if (img.naturalWidth > 0 && img.naturalWidth <= 64) schedulePreviewRetry();
-  });
+function releasePreviewUrls() {
+  for (const url of previewObjectUrls) URL.revokeObjectURL(url);
+  previewObjectUrls = [];
+}
+
+async function loadPreviewImage(img, id) {
+  const key = previewKey;
+  try {
+    const response = await fetch(thumbUrl(id, 720));
+    if (previewKey !== key) return;
+    if (!response.ok) {
+      schedulePreviewRetry();
+      return;
+    }
+    const blob = await response.blob();
+    if (previewKey !== key) return;
+    const url = URL.createObjectURL(blob);
+    previewObjectUrls.push(url);
+    img.src = url;
+    if ((response.headers.get("Cache-Control") || "").includes("no-store")) {
+      schedulePreviewRetry();
+    }
+  } catch (_error) {
+    if (previewKey === key) schedulePreviewRetry();
+  }
 }
 
 function previewIds() {
@@ -524,6 +546,7 @@ function renderPreview() {
   const key = ids.join("\n");
   if (key === previewKey) return;
   previewKey = key;
+  releasePreviewUrls();
   box.replaceChildren();
   box.classList.remove("single", "pile");
   if (!ids.length) {
@@ -535,8 +558,7 @@ function renderPreview() {
     box.classList.add("single");
     const img = document.createElement("img");
     img.alt = photos.get(ids[0]).name;
-    img.src = thumbUrl(ids[0], 720);
-    watchPreviewImage(img);
+    loadPreviewImage(img, ids[0]);
     box.append(img);
     return;
   }
@@ -545,8 +567,7 @@ function renderPreview() {
   shown.forEach((id, index) => {
     const img = document.createElement("img");
     img.alt = index === shown.length - 1 ? photos.get(id).name : "";
-    img.src = thumbUrl(id, 720);
-    watchPreviewImage(img);
+    loadPreviewImage(img, id);
     const depth = shown.length - 1 - index;
     img.style.left = `${depth * 10}px`;
     img.style.top = `${depth * 10}px`;
