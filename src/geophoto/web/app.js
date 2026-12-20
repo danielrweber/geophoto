@@ -9,6 +9,7 @@ let anchor = null;
 let previewTop = null;
 let previewKey = "";
 let previewRetryTimer = 0;
+let previewGeneration = 0;
 let previewObjectUrls = [];
 let selectionOrder = [];
 let scanning = false;
@@ -501,9 +502,11 @@ function toggleSidebar(side) {
 }
 
 function schedulePreviewRetry() {
-  previewKey = "";
   window.clearTimeout(previewRetryTimer);
-  previewRetryTimer = window.setTimeout(() => renderPreview(), 2000);
+  previewRetryTimer = window.setTimeout(() => {
+    previewKey = "";
+    renderPreview();
+  }, 2000);
 }
 
 function releasePreviewUrls() {
@@ -511,17 +514,20 @@ function releasePreviewUrls() {
   previewObjectUrls = [];
 }
 
-async function loadPreviewImage(img, id) {
-  const key = previewKey;
+function previewLoadCurrent(img, generation) {
+  return generation === previewGeneration && img.isConnected;
+}
+
+async function loadPreviewImage(img, id, generation) {
   try {
     const response = await fetch(thumbUrl(id, 720));
-    if (previewKey !== key) return;
+    if (!previewLoadCurrent(img, generation)) return;
     if (!response.ok) {
       schedulePreviewRetry();
       return;
     }
     const blob = await response.blob();
-    if (previewKey !== key) return;
+    if (!previewLoadCurrent(img, generation)) return;
     const url = URL.createObjectURL(blob);
     previewObjectUrls.push(url);
     img.src = url;
@@ -529,7 +535,7 @@ async function loadPreviewImage(img, id) {
       schedulePreviewRetry();
     }
   } catch (_error) {
-    if (previewKey === key) schedulePreviewRetry();
+    if (previewLoadCurrent(img, generation)) schedulePreviewRetry();
   }
 }
 
@@ -545,6 +551,9 @@ function renderPreview() {
   const ids = previewIds();
   const key = ids.join("\n");
   if (key === previewKey) return;
+  window.clearTimeout(previewRetryTimer);
+  previewGeneration += 1;
+  const generation = previewGeneration;
   previewKey = key;
   releasePreviewUrls();
   box.replaceChildren();
@@ -558,7 +567,7 @@ function renderPreview() {
     box.classList.add("single");
     const img = document.createElement("img");
     img.alt = photos.get(ids[0]).name;
-    loadPreviewImage(img, ids[0]);
+    loadPreviewImage(img, ids[0], generation);
     box.append(img);
     return;
   }
@@ -567,7 +576,7 @@ function renderPreview() {
   shown.forEach((id, index) => {
     const img = document.createElement("img");
     img.alt = index === shown.length - 1 ? photos.get(id).name : "";
-    loadPreviewImage(img, id);
+    loadPreviewImage(img, id, generation);
     const depth = shown.length - 1 - index;
     img.style.left = `${depth * 10}px`;
     img.style.top = `${depth * 10}px`;
