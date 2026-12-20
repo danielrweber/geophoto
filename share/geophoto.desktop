@@ -10,4 +10,4 @@ Terminal=false
 Categories=Graphics;Photography;
 Keywords=photo;gps;geotag;map;exif;coordinates;
 StartupNotify=true
-StartupWMClass=geophoto
+StartupWMClass=app.geophoto.GeoPhoto

@@ -108,7 +108,7 @@ def _run_gtk(url: str, holder: dict) -> int:
     gi.require_version("WebKit", "6.0")
     from gi.repository import Gio, GLib, Gtk, WebKit
 
-    GLib.set_prgname("geophoto")
+    GLib.set_prgname("app.geophoto.GeoPhoto")
     GLib.set_application_name("GeoPhoto")
 
     class App(Gtk.Application):
@@ -121,6 +121,7 @@ def _run_gtk(url: str, holder: dict) -> int:
         def do_activate(self) -> None:
             window = Gtk.ApplicationWindow(application=self, title="GeoPhoto")
             window.set_default_size(1280, 820)
+            window.set_icon_name("geophoto")
             web = WebKit.WebView()
             settings = web.get_settings()
             settings.set_enable_javascript(True)

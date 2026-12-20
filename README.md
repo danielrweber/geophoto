@@ -12,7 +12,9 @@ Omarchy is Arch Linux. From this directory:
 chmod +x geo geophoto
 mkdir -p ~/bin
 ln -sfn "$(pwd)/geo" ~/bin/geo
-ln -sfn "$(pwd)/geophoto" ~/bin/geophoto
+if [ ! -e ~/bin/geophoto ] || [ -L ~/bin/geophoto ]; then
+  ln -sfn "$(pwd)/geophoto" ~/bin/geophoto
+fi
 ```
 
 Add `~/bin` to `PATH` if it is not already there (`~/.zshrc` or `~/.bashrc`):
@@ -41,15 +43,37 @@ Install the launcher so GeoPhoto shows up in the applications menu and in search
 
 ```bash
 mkdir -p ~/bin ~/.local/share/applications ~/.local/share/icons/hicolor/128x128/apps ~/.local/share/icons/hicolor/scalable/apps
-ln -sfn "$(pwd)/geophoto" ~/bin/geophoto
+if [ ! -e ~/bin/geophoto ] || [ -L ~/bin/geophoto ]; then
+  ln -sfn "$(pwd)/geophoto" ~/bin/geophoto
+fi
 install -m 644 share/geophoto.png ~/.local/share/icons/hicolor/128x128/apps/geophoto.png
 install -m 644 share/geophoto.svg ~/.local/share/icons/hicolor/scalable/apps/geophoto.svg
-sed "s|^Exec=geophoto$|Exec=$(pwd)/geophoto|" share/geophoto.desktop > ~/.local/share/applications/geophoto.desktop
+install -m 644 share/geophoto.png ~/.local/share/icons/hicolor/128x128/apps/app.geophoto.GeoPhoto.png
+install -m 644 share/geophoto.svg ~/.local/share/icons/hicolor/scalable/apps/app.geophoto.GeoPhoto.svg
+python3 - <<'PY'
+from pathlib import Path
+
+def desktop_exec(path: str) -> str:
+    escaped = (
+        path.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("`", "\\`")
+        .replace("$", "\\$")
+        .replace("%", "%%")
+    )
+    return f'"{escaped}"'
+
+source = Path("share/geophoto.desktop").read_text()
+launcher = str(Path.home() / "bin" / "geophoto")
+target = Path.home() / ".local/share/applications/app.geophoto.GeoPhoto.desktop"
+target.write_text(source.replace("Exec=geophoto", "Exec=" + desktop_exec(launcher), 1))
+PY
+rm -f ~/.local/share/applications/geophoto.desktop
 update-desktop-database ~/.local/share/applications
 gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor
 ```
 
-The desktop file is `share/geophoto.desktop`. The install writes the absolute path of this checkout's `geophoto` script, so the menu entry still starts when the graphical session's `PATH` does not include `~/bin`.
+The desktop file is `share/geophoto.desktop`. It uses `Exec=geophoto` and `StartupWMClass=app.geophoto.GeoPhoto`, which matches the window. The install saves it as `app.geophoto.GeoPhoto.desktop` and points the local copy at `~/bin/geophoto`, so the menu starts the same command as a normal `geophoto` launch. If `~/bin/geophoto` is already a wrapper, the install leaves that file alone. On Apple Silicon with the Asahi Vulkan driver, `geophoto` sets `GSK_RENDERER=cairo` unless a renderer is already chosen.
 
 `geo "El Salvador"` does not need a Google key. `GOOGLE_MAPS_API_KEY` is optional. When it is set, `auto` sends the lookup to Google. `--provider osm` stays on Nominatim and Photon either way.
 

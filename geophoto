@@ -29,4 +29,15 @@ if [ ! -f "$STAMP" ] || [ "$ROOT/requirements.txt" -nt "$STAMP" ]; then
 fi
 
 export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
+
+# Asahi's Vulkan driver can fail to create a GTK swapchain. Use Cairo unless
+# the user already chose a renderer.
+if [ -z "${GSK_RENDERER:-}" ]; then
+  if [ -r /proc/device-tree/compatible ] && tr '\0' '\n' < /proc/device-tree/compatible | grep -qi apple; then
+    export GSK_RENDERER=cairo
+  elif command -v ldconfig >/dev/null 2>&1 && ldconfig -p 2>/dev/null | grep -q libvulkan_asahi; then
+    export GSK_RENDERER=cairo
+  fi
+fi
+
 exec "$PY" -m geophoto.gui "$@"
