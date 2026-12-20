@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="GeoPhoto">
+  <rect width="128" height="128" rx="24" fill="#2d353b"/>
+  <rect x="18" y="28" width="92" height="72" rx="10" fill="#3d484d"/>
+  <circle cx="64" cy="64" r="22" fill="#7fbbb3"/>
+  <circle cx="64" cy="64" r="10" fill="#2d353b"/>
+  <path d="M64 30c-12 0-22 9-22 21 0 16 22 39 22 39s22-23 22-39c0-12-10-21-22-21zm0 29a8 8 0 1 1 0-16 8 8 0 0 1 0 16z" fill="#d3c6aa"/>
+</svg>

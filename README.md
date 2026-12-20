@@ -37,7 +37,19 @@ sudo pacman -S gtk4 webkitgtk-6.0 python-gobject
 
 On Debian or Ubuntu the same tools are `libimage-exiftool-perl`, `wl-clipboard`, `gir1.2-gtk-4.0`, `gir1.2-webkit-6.0`, and `python3-gi`. HEIC and HEIF list previews also need `libheif-examples` and a HEVC decoder such as `libheif-plugin-libde265`.
 
-A launcher can use `share/geophoto.desktop`. Set `Exec` to the absolute path of the `geophoto` script if `~/bin` is not on the graphical session's `PATH`.
+Install the launcher so GeoPhoto shows up in the applications menu and in search:
+
+```bash
+mkdir -p ~/bin ~/.local/share/applications ~/.local/share/icons/hicolor/128x128/apps ~/.local/share/icons/hicolor/scalable/apps
+ln -sfn "$(pwd)/geophoto" ~/bin/geophoto
+install -m 644 share/geophoto.png ~/.local/share/icons/hicolor/128x128/apps/geophoto.png
+install -m 644 share/geophoto.svg ~/.local/share/icons/hicolor/scalable/apps/geophoto.svg
+sed "s|^Exec=geophoto$|Exec=$(pwd)/geophoto|" share/geophoto.desktop > ~/.local/share/applications/geophoto.desktop
+update-desktop-database ~/.local/share/applications
+gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor
+```
+
+The desktop file is `share/geophoto.desktop`. The install writes the absolute path of this checkout's `geophoto` script, so the menu entry still starts when the graphical session's `PATH` does not include `~/bin`.
 
 `geo "El Salvador"` does not need a Google key. `GOOGLE_MAPS_API_KEY` is optional. When it is set, `auto` sends the lookup to Google. `--provider osm` stays on Nominatim and Photon either way.
 

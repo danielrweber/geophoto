@@ -106,7 +106,10 @@ def _run_gtk(url: str, holder: dict) -> int:
 
     gi.require_version("Gtk", "4.0")
     gi.require_version("WebKit", "6.0")
-    from gi.repository import Gio, Gtk, WebKit
+    from gi.repository import Gio, GLib, Gtk, WebKit
+
+    GLib.set_prgname("geophoto")
+    GLib.set_application_name("GeoPhoto")
 
     class App(Gtk.Application):
         def __init__(self) -> None:

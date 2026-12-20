@@ -9,7 +9,7 @@ from geophoto.geocode import (
     lookup,
     merge_osm,
 )
-from geophoto.reverse_geo import reverse_place
+from geophoto.reverse_geo import reverse_lookup, reverse_place
 
 
 def _response(payload):
@@ -152,6 +152,38 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(place.country_code, "SV")
         self.assertEqual(place.sublocation, "Centro")
         self.assertIsNone(place.reverse_error)
+
+    def test_reverse_lookup_fills_elevation_with_the_place(self):
+        nominatim = {
+            "display_name": "Santa Tecla, El Salvador",
+            "address": {
+                "city": "Santa Tecla",
+                "state": "La Libertad",
+                "country": "El Salvador",
+                "country_code": "sv",
+            },
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=nominatim), mock.patch(
+            "geophoto.reverse_geo.fetch_json", return_value={"elevation": [1385.0]}
+        ):
+            place = reverse_lookup(13.714371, -89.285889)
+        self.assertEqual(place.altitude, 1385.0)
+        self.assertIsNone(place.elevation_error)
+        self.assertEqual(place.city, "Santa Tecla")
+        self.assertEqual(place.country_code, "SV")
+
+    def test_reverse_place_leaves_elevation_alone(self):
+        payload = {
+            "display_name": "Santa Tecla, El Salvador",
+            "address": {"city": "Santa Tecla", "country": "El Salvador", "country_code": "sv"},
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload), mock.patch(
+            "geophoto.reverse_geo.fetch_json"
+        ) as fetch:
+            place = reverse_place(13.73, -89.29)
+        fetch.assert_not_called()
+        self.assertIsNone(place.altitude)
+        self.assertEqual(place.city, "Santa Tecla")
 
     def test_reverse_place_uses_town_when_city_is_missing(self):
         payload = {
