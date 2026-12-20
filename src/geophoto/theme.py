@@ -32,9 +32,19 @@ def find_colors_path() -> Path | None:
     if override:
         path = Path(override).expanduser()
         return path if path.is_file() else None
+    # Omarchy 4 keeps the live theme in state. Omarchy 3 used config.
+    # Prefer those current files over any other colors.toml on disk.
+    live = [
+        Path.home() / ".local" / "state" / "omarchy" / "current" / "theme" / "colors.toml",
+        Path.home() / ".config" / "omarchy" / "current" / "theme" / "colors.toml",
+    ]
+    for path in live:
+        if path.is_file():
+            return path
     bases = [
         Path.home() / ".config" / "omarchy",
         Path.home() / ".local" / "share" / "omarchy",
+        Path.home() / ".local" / "state" / "omarchy",
     ]
     found: list[Path] = []
     for base in bases:

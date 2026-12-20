@@ -8,7 +8,7 @@ from unittest import mock
 from geophoto.ascii_map import covers_land
 from geophoto.immich import refresh_paths
 from geophoto.settings import Settings, load_settings, save_settings
-from geophoto.theme import DEFAULT_FONT, find_font, load_palette
+from geophoto.theme import DEFAULT_FONT, find_colors_path, find_font, load_palette
 
 
 class MapTests(unittest.TestCase):
@@ -34,6 +34,52 @@ class ThemeTests(unittest.TestCase):
     def test_font_stays_jetbrains_without_omarchy(self):
         with mock.patch("geophoto.theme.Path.home", return_value=Path("/tmp/geophoto-no-such-home")):
             self.assertEqual(find_font(), DEFAULT_FONT)
+
+    def test_live_state_theme_wins_over_an_older_config_palette(self):
+        with TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            live = home / ".local" / "state" / "omarchy" / "current" / "theme" / "colors.toml"
+            live.parent.mkdir(parents=True)
+            live.write_text(
+                'background = "#1a1b26"\nforeground = "#c0caf5"\naccent = "#7aa2f7"\nmode = "dark"\n',
+                encoding="utf-8",
+            )
+            stale = home / ".config" / "omarchy" / "themes" / "everforest" / "colors.toml"
+            stale.parent.mkdir(parents=True)
+            stale.write_text(
+                'background = "#2d353b"\nforeground = "#d3c6aa"\naccent = "#7fbbb3"\nmode = "dark"\n',
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"GEOPHOTO_COLORS": ""}, clear=False):
+                os.environ.pop("GEOPHOTO_COLORS", None)
+                with mock.patch("geophoto.theme.Path.home", return_value=home):
+                    self.assertEqual(find_colors_path(), live)
+                    palette = load_palette()
+            self.assertEqual(palette["background"], "#1a1b26")
+            self.assertEqual(palette["accent"], "#7aa2f7")
+            live.write_text(
+                'background = "#eff1f5"\nforeground = "#4c4f69"\naccent = "#1e66f5"\nmode = "light"\n',
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GEOPHOTO_COLORS", None)
+                with mock.patch("geophoto.theme.Path.home", return_value=home):
+                    changed = load_palette()
+            self.assertEqual(changed["background"], "#eff1f5")
+            self.assertEqual(changed["mode"], "light")
+
+    def test_colors_override_still_wins_over_the_live_theme(self):
+        with TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            live = home / ".local" / "state" / "omarchy" / "current" / "theme" / "colors.toml"
+            live.parent.mkdir(parents=True)
+            live.write_text('background = "#1a1b26"\nforeground = "#c0caf5"\naccent = "#7aa2f7"\n', encoding="utf-8")
+            override = home / "override.toml"
+            override.write_text('background = "#111111"\nforeground = "#eeeeee"\naccent = "#ff00aa"\n', encoding="utf-8")
+            with mock.patch("geophoto.theme.Path.home", return_value=home):
+                with mock.patch.dict(os.environ, {"GEOPHOTO_COLORS": str(override)}):
+                    self.assertEqual(find_colors_path(), override)
+                    self.assertEqual(load_palette()["accent"], "#ff00aa")
 
 
 class SettingsTests(unittest.TestCase):

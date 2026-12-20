@@ -2,7 +2,7 @@
 
 Geotag a folder of photos on a map, and look up coordinates from the terminal.
 
-The window follows the active Omarchy theme: background, foreground, and accent from `colors.toml`, and the desktop font (JetBrainsMono Nerd Font when that is what Omarchy is using). The terminal command is `geo`.
+The window follows the active Omarchy theme: background, foreground, and accent from `colors.toml`, and the desktop font (JetBrainsMono Nerd Font when that is what Omarchy is using). An open window picks up a theme change without a restart. The terminal command is `geo`.
 
 ## Install on Omarchy
 
@@ -85,7 +85,7 @@ If Immich sees a different path than this computer (a Docker mount, for example)
 
 ### Theme
 
-GeoPhoto reads the active Omarchy palette from `colors.toml` under `~/.config/omarchy`, preferring the theme linked from `current`. It uses `background`, `foreground`, and `accent`. The font comes from the Omarchy font setting, then the GTK font, then JetBrainsMono Nerd Font. `GEOPHOTO_COLORS` can point at a specific `colors.toml`. If no palette is found, the window uses an Everforest fallback.
+GeoPhoto reads the live Omarchy palette from `~/.local/state/omarchy/current/theme/colors.toml`, then `~/.config/omarchy/current/theme/colors.toml`. If neither file is there, it looks under `~/.config/omarchy`, `~/.local/share/omarchy`, and `~/.local/state/omarchy`, preferring a path with `current`. It uses `background`, `foreground`, and `accent`. The open window checks that palette every few seconds, so a theme switch recolors the chrome and the Theme map without a restart. The font comes from the Omarchy font setting, then the GTK font, then JetBrainsMono Nerd Font. `GEOPHOTO_COLORS` can point at a specific `colors.toml`. If no palette is found, the window uses an Everforest fallback.
 
 ## `geo`
 
