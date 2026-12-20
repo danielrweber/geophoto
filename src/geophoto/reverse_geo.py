@@ -1,0 +1,134 @@
+"""Reverse geocode a pin and look up its elevation.
+
+Nominatim fills city, state, country, and sublocation. Open-Meteo fills
+elevation in meters. Either can fail without discarding the coordinates.
+"""
+
+from __future__ import annotations
+
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+from geophoto.geocode import USER_AGENT, GeocodeError, fetch_json, nominatim_get
+
+
+@dataclass
+class Place:
+    lat: float
+    lon: float
+    altitude: float | None = None
+    city: str = ""
+    state: str = ""
+    country: str = ""
+    country_code: str = ""
+    sublocation: str = ""
+    display_name: str = ""
+    elevation_error: str | None = None
+    reverse_error: str | None = None
+
+
+def reverse_place(lat: float, lon: float) -> Place:
+    """Look up city, state, country, country code, and sublocation. Elevation is left alone."""
+    place = Place(lat=lat, lon=lon)
+    try:
+        filled = _reverse_nominatim(lat, lon)
+    except GeocodeError as exc:
+        place.reverse_error = str(exc)
+        return place
+    place.city = filled.city
+    place.state = filled.state
+    place.country = filled.country
+    place.country_code = filled.country_code
+    place.sublocation = filled.sublocation
+    place.display_name = filled.display_name
+    return place
+
+
+def reverse_lookup(lat: float, lon: float) -> Place:
+    place = Place(lat=lat, lon=lon)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        geo_future = pool.submit(_reverse_nominatim, lat, lon)
+        elevation_future = pool.submit(_elevation, lat, lon)
+        try:
+            filled = geo_future.result()
+        except GeocodeError as exc:
+            place.reverse_error = str(exc)
+            filled = None
+        try:
+            place.altitude = elevation_future.result()
+        except GeocodeError as exc:
+            place.elevation_error = str(exc)
+    if filled is not None:
+        place.city = filled.city
+        place.state = filled.state
+        place.country = filled.country
+        place.country_code = filled.country_code
+        place.sublocation = filled.sublocation
+        place.display_name = filled.display_name
+    return place
+
+
+def _reverse_nominatim(lat: float, lon: float) -> Place:
+    data = nominatim_get(
+        "reverse",
+        {
+            "lat": f"{lat:.7f}",
+            "lon": f"{lon:.7f}",
+            "format": "jsonv2",
+            "addressdetails": "1",
+            "zoom": "18",
+        },
+    )
+    if not isinstance(data, dict) or data.get("error"):
+        raise GeocodeError(str(data.get("error") if isinstance(data, dict) else "No place found."))
+    address = data.get("address") or {}
+    if not isinstance(address, dict):
+        address = {}
+    city = _first(address, "city", "town", "village", "municipality", "hamlet", "county")
+    state = _first(address, "state", "region", "state_district")
+    country = _first(address, "country")
+    code = _first(address, "country_code").upper()
+    sublocation = ""
+    for key in (
+        "suburb",
+        "neighbourhood",
+        "quarter",
+        "city_district",
+        "hamlet",
+        "locality",
+        "allotments",
+    ):
+        value = _first(address, key)
+        if value and value != city:
+            sublocation = value
+            break
+    return Place(
+        lat=lat,
+        lon=lon,
+        city=city,
+        state=state,
+        country=country,
+        country_code=code,
+        sublocation=sublocation,
+        display_name=str(data.get("display_name") or ""),
+    )
+
+
+def _elevation(lat: float, lon: float) -> float:
+    url = "https://api.open-meteo.com/v1/elevation?" + urllib.parse.urlencode(
+        {"latitude": f"{lat:.6f}", "longitude": f"{lon:.6f}"}
+    )
+    data = fetch_json(url, {"User-Agent": USER_AGENT})
+    values = data.get("elevation") if isinstance(data, dict) else None
+    if not isinstance(values, list) or not values:
+        raise GeocodeError("Elevation was not in the Open-Meteo response.")
+    return float(values[0])
+
+
+def _first(address: dict, *keys: str) -> str:
+    for key in keys:
+        value = address.get(key)
+        if value:
+            return str(value).strip()
+    return ""

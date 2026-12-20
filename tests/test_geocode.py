@@ -1,0 +1,214 @@
+import json
+import unittest
+from unittest import mock
+
+from geophoto.geocode import (
+    DEDUP_METERS,
+    Hit,
+    haversine_m,
+    lookup,
+    merge_osm,
+)
+from geophoto.reverse_geo import reverse_lookup, reverse_place
+
+
+def _response(payload):
+    class Response:
+        def read(self):
+            return json.dumps(payload).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    return Response()
+
+
+class MergeTests(unittest.TestCase):
+    def test_photon_within_100m_keeps_nominatim_point(self):
+        nominatim = [Hit(0.0, 0.0, "Nominatim point", "nominatim", "place")]
+        # About 55 m east of the equator.
+        photon = [Hit(0.0, 0.0005, "Photon point", "photon", "place")]
+        self.assertLess(haversine_m(0, 0, 0, 0.0005), DEDUP_METERS)
+        merged = merge_osm(nominatim, photon)
+        self.assertEqual(len(merged), 1)
+        self.assertEqual(merged[0].source, "osm+photon")
+        self.assertEqual(merged[0].lat, 0.0)
+        self.assertEqual(merged[0].lon, 0.0)
+        self.assertEqual(merged[0].name, "Nominatim point")
+
+    def test_distant_photon_hit_is_appended_and_list_stops_at_five(self):
+        nominatim = [Hit(float(i), 0.0, f"N{i}", "nominatim") for i in range(4)]
+        photon = [Hit(50.0, 10.0, "Far", "photon"), Hit(60.0, 10.0, "Farther", "photon")]
+        merged = merge_osm(nominatim, photon)
+        self.assertEqual([hit.name for hit in merged], ["N0", "N1", "N2", "N3", "Far"])
+        self.assertEqual(merged[-1].source, "photon")
+
+    def test_nominatim_order_is_unchanged_when_photon_is_far(self):
+        nominatim = [Hit(1, 1, "first", "nominatim"), Hit(2, 2, "second", "nominatim")]
+        photon = [Hit(3, 3, "third", "photon")]
+        merged = merge_osm(nominatim, photon)
+        self.assertEqual([hit.name for hit in merged], ["first", "second", "third"])
+
+
+class LookupTests(unittest.TestCase):
+    def setUp(self):
+        self.interval = mock.patch("geophoto.geocode.NOMINATIM_MIN_INTERVAL", 0)
+        self.interval.start()
+
+    def tearDown(self):
+        self.interval.stop()
+
+    def test_osm_merges_both_providers_in_nominatim_order(self):
+        def fake_open(request, timeout=20):
+            url = request.full_url
+            if "nominatim.openstreetmap.org" in url:
+                self.assertIn("geo-cli/1.2", request.headers["User-agent"])
+                return _response(
+                    [
+                        {
+                            "lat": "13.800000",
+                            "lon": "-88.900000",
+                            "display_name": "El Salvador",
+                            "class": "boundary",
+                            "type": "administrative",
+                        }
+                    ]
+                )
+            if "photon.komoot.io" in url:
+                return _response(
+                    {
+                        "features": [
+                            {
+                                "geometry": {"coordinates": [-88.9004, 13.8001]},
+                                "properties": {
+                                    "name": "El Salvador",
+                                    "country": "El Salvador",
+                                    "osm_key": "boundary",
+                                    "osm_value": "administrative",
+                                },
+                            },
+                            {
+                                "geometry": {"coordinates": [-89.2, 13.7]},
+                                "properties": {"name": "San Salvador", "country": "El Salvador"},
+                            },
+                        ]
+                    }
+                )
+            raise AssertionError(url)
+
+        with mock.patch("geophoto.geocode.urllib.request.urlopen", side_effect=fake_open):
+            result = lookup("El Salvador", "osm")
+        self.assertEqual(result.provider, "osm")
+        self.assertEqual(result.hits[0].source, "osm+photon")
+        self.assertEqual(result.hits[0].name, "El Salvador")
+        self.assertAlmostEqual(result.hits[0].lon, -88.9)
+        self.assertEqual(result.hits[1].source, "photon")
+        self.assertIn("San Salvador", result.hits[1].name)
+
+    def test_auto_uses_google_only_when_a_key_is_set(self):
+        def fake_open(request, timeout=20):
+            url = request.full_url
+            self.assertIn("maps.googleapis.com", url)
+            self.assertNotIn("nominatim", url)
+            return _response(
+                {
+                    "status": "OK",
+                    "results": [
+                        {
+                            "formatted_address": "El Salvador",
+                            "types": ["country", "political"],
+                            "geometry": {"location": {"lat": 13.79, "lng": -88.89}},
+                        }
+                    ],
+                }
+            )
+
+        with mock.patch.dict("os.environ", {"GOOGLE_MAPS_API_KEY": "test-key"}, clear=False):
+            with mock.patch("geophoto.geocode.urllib.request.urlopen", side_effect=fake_open):
+                result = lookup("El Salvador", "auto")
+        self.assertEqual(result.provider, "google")
+        self.assertEqual(result.hits[0].source, "google")
+        self.assertEqual(result.hits[0].kind, "country, political")
+
+    def test_reverse_place_reads_city_state_country_code_and_sublocation(self):
+        payload = {
+            "display_name": "Historic Center, San Salvador, El Salvador",
+            "address": {
+                "city": "San Salvador",
+                "state": "San Salvador",
+                "country": "El Salvador",
+                "country_code": "sv",
+                "suburb": "Centro",
+            },
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload):
+            place = reverse_place(13.6989, -89.1914)
+        self.assertEqual(place.city, "San Salvador")
+        self.assertEqual(place.state, "San Salvador")
+        self.assertEqual(place.country, "El Salvador")
+        self.assertEqual(place.country_code, "SV")
+        self.assertEqual(place.sublocation, "Centro")
+        self.assertIsNone(place.reverse_error)
+
+    def test_reverse_lookup_fills_elevation_with_the_place(self):
+        nominatim = {
+            "display_name": "Santa Tecla, El Salvador",
+            "address": {
+                "city": "Santa Tecla",
+                "state": "La Libertad",
+                "country": "El Salvador",
+                "country_code": "sv",
+            },
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=nominatim), mock.patch(
+            "geophoto.reverse_geo.fetch_json", return_value={"elevation": [1385.0]}
+        ):
+            place = reverse_lookup(13.714371, -89.285889)
+        self.assertEqual(place.altitude, 1385.0)
+        self.assertIsNone(place.elevation_error)
+        self.assertEqual(place.city, "Santa Tecla")
+        self.assertEqual(place.country_code, "SV")
+
+    def test_reverse_place_leaves_elevation_alone(self):
+        payload = {
+            "display_name": "Santa Tecla, El Salvador",
+            "address": {"city": "Santa Tecla", "country": "El Salvador", "country_code": "sv"},
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload), mock.patch(
+            "geophoto.reverse_geo.fetch_json"
+        ) as fetch:
+            place = reverse_place(13.73, -89.29)
+        fetch.assert_not_called()
+        self.assertIsNone(place.altitude)
+        self.assertEqual(place.city, "Santa Tecla")
+
+    def test_reverse_place_uses_town_when_city_is_missing(self):
+        payload = {
+            "display_name": "Ilobasco, Cabañas, El Salvador",
+            "address": {
+                "town": "Ilobasco",
+                "state": "Cabañas",
+                "country": "El Salvador",
+                "country_code": "sv",
+            },
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload):
+            place = reverse_place(13.794185, -88.89653)
+        self.assertEqual(place.city, "Ilobasco")
+        self.assertEqual(place.state, "Cabañas")
+        self.assertEqual(place.country, "El Salvador")
+        self.assertEqual(place.country_code, "SV")
+        self.assertEqual(place.sublocation, "")
+
+    def test_google_without_a_key_is_an_error(self):
+        with mock.patch.dict("os.environ", {"GOOGLE_MAPS_API_KEY": ""}, clear=False):
+            with self.assertRaises(Exception) as caught:
+                lookup("El Salvador", "google")
+        self.assertIn("GOOGLE_MAPS_API_KEY", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

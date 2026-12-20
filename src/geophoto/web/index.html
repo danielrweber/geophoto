@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="geophoto-token" content="__GEOPHOTO_TOKEN__">
+  <meta name="referrer" content="no-referrer">
+  <title>GeoPhoto</title>
+  <link rel="stylesheet" href="/vendor/leaflet.css">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">GeoPhoto</div>
+    <button id="open" type="button">Open folder</button>
+    <input id="path" type="text" spellcheck="false" placeholder="Folder path, including subfolders" aria-label="Folder path">
+    <button id="load" type="button">Load</button>
+    <button id="toggle-photos" type="button" aria-pressed="true" aria-controls="photo-sidebar">Photos</button>
+    <button id="toggle-selection" type="button" aria-pressed="true" aria-controls="selection-sidebar">Selection</button>
+    <button id="settings-open" type="button">Settings</button>
+  </header>
+  <div class="workspace">
+    <aside class="sidebar" id="photo-sidebar">
+      <form id="filters" class="filters">
+        <label>Date taken <input id="date-from" type="date" aria-label="Date taken from"></label>
+        <label>to <input id="date-to" type="date" aria-label="Date taken to"></label>
+        <label class="check"><input id="missing" type="checkbox"> Missing geotag</label>
+      </form>
+      <div class="list-meta">
+        <span id="count">No folder open</span>
+        <button id="select-shown" type="button">Select shown</button>
+      </div>
+      <div id="list" class="list" role="listbox" aria-label="Photos" aria-multiselectable="true"></div>
+    </aside>
+    <main class="map-wrap">
+      <div class="search">
+        <form id="search-form">
+          <input id="search" type="search" placeholder="Search a place, business, or address" aria-label="Search the map">
+          <button type="submit">Search</button>
+          <button id="assign" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="assign-menu">Assign</button>
+        </form>
+        <div id="hits" class="hits" hidden></div>
+        <div id="assign-menu" class="hits" hidden role="menu" aria-label="Assign the selection to a place"></div>
+        <p class="hint">Search only moves the map. Assign writes that place onto the selected photos.</p>
+      </div>
+      <div id="map"></div>
+      <div id="basemap" class="basemap" role="group" aria-label="Map style">
+        <button type="button" data-style="street" aria-pressed="false">Street</button>
+        <button type="button" data-style="terrain" aria-pressed="false">Terrain</button>
+        <button type="button" data-style="theme" aria-pressed="true">Theme</button>
+      </div>
+    </main>
+    <aside class="inspector" id="selection-sidebar">
+      <div id="selection-preview" class="selection-preview" hidden></div>
+      <h2>Selection</h2>
+      <p id="selection-label" class="hint">Select photos, then drop them, assign a search result, or edit the fields.</p>
+      <label>Coordinates <input id="coordinates" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="39.7392, -104.9903" aria-label="Coordinates, latitude and longitude"></label>
+      <label>Elevation (m) <input id="altitude" inputmode="decimal" autocomplete="off"></label>
+      <label>City <input id="city" autocomplete="off"></label>
+      <label>State / province <input id="state" autocomplete="off"></label>
+      <label>Country <input id="country" autocomplete="off"></label>
+      <label>Country code <input id="country_code" maxlength="3" autocomplete="off"></label>
+      <label>Sublocation <input id="sublocation" autocomplete="off"></label>
+      <label>Heading, true north <input id="heading" inputmode="decimal" autocomplete="off" placeholder="degrees, or drag the field on the map"></label>
+      <div class="inspector-actions">
+        <button id="fill" type="button">Fill place from coordinates</button>
+        <button id="apply" class="primary" type="button">Apply to selection</button>
+      </div>
+    </aside>
+  </div>
+  <footer id="status" role="status">Open a folder of photos. Subfolders are included.</footer>
+
+  <dialog id="confirm">
+    <form method="dialog">
+      <h2>Overwrite GPS?</h2>
+      <p id="confirm-text"></p>
+      <ul id="confirm-files"></ul>
+      <div class="dialog-actions">
+        <button value="cancel" type="submit">Cancel</button>
+        <button id="confirm-skip" value="skip" type="button">Skip these</button>
+        <button id="confirm-overwrite" class="primary" value="overwrite" type="button">Overwrite</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings">
+    <form id="settings-form">
+      <h2>Map</h2>
+      <label>Default map view
+        <select id="map-style">
+          <option value="theme">Theme</option>
+          <option value="street">Street</option>
+          <option value="terrain">Terrain</option>
+        </select>
+      </label>
+      <p class="hint">Theme is the default until you choose another view. The choice is saved on this computer.</p>
+      <h2>Immich</h2>
+      <p class="hint">After a write, GeoPhoto asks Immich to refresh metadata for those assets. The key stays in ~/.config/geophoto/settings.json on this computer.</p>
+      <label>Server URL <input id="immich-url" type="url" placeholder="http://immich.local:2283" autocomplete="off"></label>
+      <label>API key <input id="immich-key" type="password" placeholder="Leave blank to keep the saved key" autocomplete="off"></label>
+      <label>Local path prefix <input id="prefix-local" placeholder="/home/you/Pictures" autocomplete="off"></label>
+      <label>Immich path prefix <input id="prefix-remote" placeholder="/mnt/photos" autocomplete="off"></label>
+      <p class="hint">Use the prefixes when Immich sees a different path than this computer, such as a Docker mount.</p>
+      <div class="dialog-actions">
+        <button id="forget-key" type="button">Forget API key</button>
+        <button id="settings-cancel" type="button">Close</button>
+        <button class="primary" type="submit">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/vendor/leaflet.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
