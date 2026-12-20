@@ -1,6 +1,7 @@
 const TOKEN = document.querySelector('meta[name="geophoto-token"]').content;
 const PLACE_FIELDS = ["city", "state", "country", "country_code", "sublocation"];
-const NUMBER_FIELDS = ["lat", "lon", "altitude", "heading"];
+const NUMBER_FIELDS = ["altitude", "heading"];
+const PANEL_FIELDS = ["coordinates", ...NUMBER_FIELDS, ...PLACE_FIELDS];
 
 const photos = new Map();
 const selected = new Set();
@@ -107,7 +108,6 @@ document.getElementById("basemap").addEventListener("click", (event) => {
 });
 document.getElementById("apply").addEventListener("click", applySelection);
 document.getElementById("fill").addEventListener("click", fillFromPanel);
-document.getElementById("refresh-places").addEventListener("click", refreshPlaces);
 document.getElementById("toggle-photos").addEventListener("click", () => toggleSidebar("left"));
 document.getElementById("toggle-selection").addEventListener("click", () => toggleSidebar("right"));
 document.getElementById("settings-open").addEventListener("click", openSettings);
@@ -122,12 +122,18 @@ document.getElementById("confirm").addEventListener("close", () => {
   setStatus("Nothing written.");
 });
 
-for (const id of [...NUMBER_FIELDS, ...PLACE_FIELDS]) {
+for (const id of PANEL_FIELDS) {
   document.getElementById(id).addEventListener("input", (event) => {
     event.target.dataset.dirty = "1";
+    event.target.dataset.mixed = "0";
     if (id === "heading") renderHeading();
   });
 }
+document.getElementById("coordinates").addEventListener("blur", () => {
+  const input = document.getElementById("coordinates");
+  const parsed = parseCoordinates(input.value);
+  if (parsed) input.value = formatCoordinates(parsed.lat, parsed.lon);
+});
 
 document.addEventListener("keydown", (event) => {
   if (event.key === "Escape") closeAssignMenu();
@@ -603,7 +609,7 @@ function fillPanel(keepDirty) {
   document.getElementById("selection-label").textContent = items.length
     ? `${items.length} selected`
     : "Select photos, then drop them, assign a search result, or edit the fields.";
-  for (const name of [...NUMBER_FIELDS, ...PLACE_FIELDS]) {
+  for (const name of PANEL_FIELDS) {
     const input = document.getElementById(name);
     if (keepDirty && input.dataset.dirty === "1") continue;
     const values = items.map((item) => displayValue(item, name));
@@ -611,7 +617,7 @@ function fillPanel(keepDirty) {
     input.dataset.dirty = "0";
     if (!items.length || unique.length === 1) {
       input.value = unique[0] || "";
-      input.placeholder = "";
+      input.placeholder = name === "coordinates" ? "39.7392, -104.9903" : "";
       input.dataset.mixed = "0";
     } else {
       input.value = "";
@@ -623,14 +629,41 @@ function fillPanel(keepDirty) {
 }
 
 function displayValue(photo, name) {
+  if (name === "coordinates") {
+    if (photo.lat == null || photo.lon == null || photo.lat === "" || photo.lon === "") return "";
+    return formatCoordinates(photo.lat, photo.lon);
+  }
   const value = photo[name];
   if (value == null || value === "") return "";
-  if (name === "lat" || name === "lon") return Number(value).toFixed(6);
   if (name === "altitude" || name === "heading") {
     const number = Number(value);
     return Number.isFinite(number) ? String(Math.round(number * 1000) / 1000) : "";
   }
   return String(value);
+}
+
+function formatCoordinates(lat, lon) {
+  return `${Number(lat).toFixed(6)}, ${Number(lon).toFixed(6)}`;
+}
+
+function parseCoordinates(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return null;
+  const match = raw.match(/^([+-]?\d+(?:\.\d+)?)\s*[,;\s]\s*([+-]?\d+(?:\.\d+)?)$/);
+  if (!match) return null;
+  const lat = Number(match[1]);
+  const lon = Number(match[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  return { lat, lon };
+}
+
+function panelCoordinates() {
+  const input = document.getElementById("coordinates");
+  if (input.dataset.mixed === "1" && input.dataset.dirty !== "1") return undefined;
+  const raw = input.value.trim();
+  if (!raw) return null;
+  return parseCoordinates(raw);
 }
 
 function fieldText(name) {
@@ -909,12 +942,20 @@ async function dropAt(ids, lat, lon) {
 }
 
 async function fillFromPanel() {
-  const lat = Number(document.getElementById("lat").value);
-  const lon = Number(document.getElementById("lon").value);
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    setStatus("Enter latitude and longitude first.");
+  const parsed = panelCoordinates();
+  if (parsed === undefined) {
+    setStatus("The selection has mixed coordinates. Paste one pair to look up.");
     return;
   }
+  if (!parsed) {
+    const raw = document.getElementById("coordinates").value.trim();
+    setStatus(raw
+      ? "Enter coordinates as a pair, such as 39.7392, -104.9903."
+      : "Enter coordinates first, such as 39.7392, -104.9903.");
+    return;
+  }
+  const { lat, lon } = parsed;
+  document.getElementById("coordinates").value = formatCoordinates(lat, lon);
   setStatus("Looking up this point…");
   try {
     const { data } = await api("/api/reverse", { lat, lon });
@@ -940,22 +981,6 @@ async function fillFromPanel() {
   }
 }
 
-async function refreshPlaces() {
-  const ids = [...selected];
-  if (!ids.length) {
-    setStatus("Select photos first.");
-    return;
-  }
-  setStatus("Looking up place names from the existing coordinates…");
-  try {
-    const { data } = await api("/api/refresh-places", { ids });
-    setStatus(data.message || "Place names updated.");
-    await refreshPhotos(false);
-  } catch (error) {
-    setStatus(error.message);
-  }
-}
-
 function applySelection() {
   const ids = [...selected];
   if (!ids.length) {
@@ -963,11 +988,16 @@ function applySelection() {
     return;
   }
   const body = { ids, overwrite: "ask" };
-  const lat = fieldText("lat");
-  const lon = fieldText("lon");
-  if (lat !== undefined && lon !== undefined && lat !== "" && lon !== "") {
-    body.lat = Number(lat);
-    body.lon = Number(lon);
+  const parsed = panelCoordinates();
+  if (parsed === undefined) {
+    /* Mixed coordinates stay as they are on each photo. */
+  } else if (parsed) {
+    body.lat = parsed.lat;
+    body.lon = parsed.lon;
+    document.getElementById("coordinates").value = formatCoordinates(parsed.lat, parsed.lon);
+  } else if (document.getElementById("coordinates").value.trim()) {
+    setStatus("Enter coordinates as a pair, such as 39.7392, -104.9903.");
+    return;
   }
   const altitude = fieldText("altitude");
   if (altitude !== undefined) {

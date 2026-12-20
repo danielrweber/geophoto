@@ -54,8 +54,7 @@
       <div id="selection-preview" class="selection-preview" hidden></div>
       <h2>Selection</h2>
       <p id="selection-label" class="hint">Select photos, then drop them, assign a search result, or edit the fields.</p>
-      <label>Latitude <input id="lat" inputmode="decimal" autocomplete="off"></label>
-      <label>Longitude <input id="lon" inputmode="decimal" autocomplete="off"></label>
+      <label>Coordinates <input id="coordinates" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="39.7392, -104.9903" aria-label="Coordinates, latitude and longitude"></label>
       <label>Elevation (m) <input id="altitude" inputmode="decimal" autocomplete="off"></label>
       <label>City <input id="city" autocomplete="off"></label>
       <label>State / province <input id="state" autocomplete="off"></label>
@@ -65,7 +64,6 @@
       <label>Heading, true north <input id="heading" inputmode="decimal" autocomplete="off" placeholder="degrees, or drag the field on the map"></label>
       <div class="inspector-actions">
         <button id="fill" type="button">Fill place from coordinates</button>
-        <button id="refresh-places" type="button">Update place names</button>
         <button id="apply" class="primary" type="button">Apply to selection</button>
       </div>
     </aside>
