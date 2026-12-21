@@ -90,7 +90,7 @@ Restart Files, or press F5 in a Files window, so it reads the plugin. The plugin
 
 ## The window
 
-`geophoto` opens the window. `--web` serves the same interface at `http://127.0.0.1:<port>/` without a window. The server listens only on localhost. `geophoto photo.jpg` opens that photo's directory and selects the photo. A relative path is resolved from the directory where that command was run. A second launch with another photo uses the window that is already open, including when both launches pin the same `--port`.
+`geophoto` opens the window. `--web` serves the same interface at `http://127.0.0.1:<port>/` without a window. The server listens only on localhost. `geophoto photo.jpg` opens that photo's directory and selects the photo. A relative path is resolved from the directory where that command was run. A `file:` URI opens the same way. A second launch with another photo uses the window that is already open, including when both launches pin the same `--port`.
 
 In Files, drag one photo onto the GeoPhoto window. GeoPhoto opens that photo and the other photos in the same directory. Subfolders of that directory stay closed. Dropping a folder still opens the folder and includes subfolders. Dragging photos from the GeoPhoto list onto the map still writes that map point.
 

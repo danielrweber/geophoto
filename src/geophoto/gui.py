@@ -302,10 +302,12 @@ def _paths_from_uri_list(text: str) -> list[str]:
 def _absolute_paths(paths: list[str], cwd: str | None) -> list[str]:
     from pathlib import Path
 
+    from geophoto.library import path_from_arg
+
     base = Path(cwd) if cwd else Path.cwd()
     resolved = []
     for raw in paths:
-        path = Path(raw).expanduser()
+        path = path_from_arg(raw)
         if not path.is_absolute():
             path = base / path
         resolved.append(str(path))

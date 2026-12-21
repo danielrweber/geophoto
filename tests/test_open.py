@@ -202,3 +202,7 @@ class GuiPathTests(unittest.TestCase):
             _absolute_paths(["/tmp/other/ridge.jpg"], "/tmp/trip"),
             ["/tmp/other/ridge.jpg"],
         )
+        self.assertEqual(
+            _absolute_paths(["file:///tmp/coast%20one.jpg"], "/tmp/trip"),
+            ["/tmp/coast one.jpg"],
+        )
