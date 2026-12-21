@@ -24,6 +24,7 @@ let headingDrag = null;
 let streetLayer = null;
 let terrainLayer = null;
 let themeLayer = null;
+let themeStamp = "";
 let activeBasemap = "theme";
 let basemapChosen = false;
 let fitted = false;
@@ -45,7 +46,7 @@ terrainLayer = L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png", {
   subdomains: "abc",
   attribution: 'Map data: ' + osmAttribution + ', SRTM | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a> (CC-BY-SA)',
 });
-themeLayer = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+themeLayer = L.tileLayer(themeTileUrl(""), {
   maxZoom: 19,
   attribution: osmAttribution + " · colors from the Omarchy theme",
 });
@@ -216,7 +217,7 @@ async function applyTheme() {
       input.style.colorScheme = scheme;
       input.style.color = data.foreground || "";
     }
-    root.style.setProperty("--map-filter", themeMapFilter(data.background, data.accent, data.mode));
+    refreshThemeTiles(data);
     refreshMarkerColors();
   } catch (_error) {
     /* keep the Everforest fallback */
@@ -755,31 +756,20 @@ function fieldText(name) {
   return input.value;
 }
 
-function hueDegrees(hex) {
-  const color = String(hex || "").replace("#", "");
-  if (color.length < 6) return 168;
-  const channel = (start) => parseInt(color.slice(start, start + 2), 16) / 255;
-  const red = channel(0);
-  const green = channel(2);
-  const blue = channel(4);
-  const max = Math.max(red, green, blue);
-  const min = Math.min(red, green, blue);
-  const span = max - min;
-  if (!span) return 0;
-  let hue;
-  if (max === red) hue = ((green - blue) / span) % 6;
-  else if (max === green) hue = (blue - red) / span + 2;
-  else hue = (red - green) / span + 4;
-  return Math.round(((hue * 60) + 360) % 360);
+function themeTileUrl(stamp) {
+  const version = stamp ? `&v=${encodeURIComponent(stamp)}` : "";
+  return `/api/theme-tile/{z}/{x}/{y}.png?token=${tokenQuery}${version}`;
 }
 
-function themeMapFilter(background, accent, mode) {
-  const dark = mode === "light" ? false : mode === "dark" ? true : luminance(background || "#2d353b") < 0.55;
-  const hue = hueDegrees(accent || "#7fbbb3");
-  if (dark) {
-    return `invert(1) hue-rotate(${hue}deg) saturate(0.35) brightness(1.12) contrast(0.9)`;
-  }
-  return `sepia(0.2) hue-rotate(${Math.round(hue / 4)}deg) saturate(0.75) brightness(1.05)`;
+function refreshThemeTiles(data) {
+  const stamp = String(data.map_stamp || [
+    data.background, data.foreground, data.accent, data.mode,
+    data.blue, data.cyan, data.green, data.color4, data.color6,
+    data.lighter_background, data.source,
+  ].join("."));
+  if (!themeLayer || stamp === themeStamp) return;
+  themeStamp = stamp;
+  themeLayer.setUrl(themeTileUrl(stamp));
 }
 
 function setBasemap(name) {
