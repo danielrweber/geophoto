@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image
 
-from geophoto.gui import main as gui_main
+from geophoto.gui import _absolute_paths, _paths_from_uri_list, main as gui_main
 from geophoto.library import Library, path_from_arg, resolve_open_targets
 from geophoto.server import serve
 
@@ -188,3 +188,17 @@ class GuiPathTests(unittest.TestCase):
     def test_missing_photo_exits_before_the_window(self):
         code = gui_main(["--web", "/no/such/photo.jpg"])
         self.assertEqual(code, 1)
+
+    def test_uri_list_keeps_file_uris_and_ignores_photo_ids(self):
+        text = "file:///tmp/coast.jpg\ncoast.jpg\nridge.jpg\n"
+        self.assertEqual(_paths_from_uri_list(text), ["/tmp/coast.jpg"])
+
+    def test_relative_photo_uses_the_caller_directory(self):
+        self.assertEqual(
+            _absolute_paths(["coast.jpg"], "/tmp/trip"),
+            ["/tmp/trip/coast.jpg"],
+        )
+        self.assertEqual(
+            _absolute_paths(["/tmp/other/ridge.jpg"], "/tmp/trip"),
+            ["/tmp/other/ridge.jpg"],
+        )

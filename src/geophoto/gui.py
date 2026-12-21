@@ -25,6 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         httpd, url = serve(args.host, args.port)
     except OSError as exc:
+        if not args.web and _have_display() and _gtk_imports() and _forward_to_running(args):
+            return 0
         print(f"Could not start GeoPhoto ({exc}).", file=sys.stderr)
         return 1
     if args.paths:
@@ -173,7 +175,8 @@ def _run_gtk(url: str, holder: dict, httpd) -> int:
             except SystemExit:
                 return 1
             if parsed.paths:
-                _open_in_window(httpd, holder, parsed.paths)
+                cwd = command_line.get_cwd()
+                _open_in_window(httpd, holder, _absolute_paths(parsed.paths, cwd))
             return 0
 
     app = App()
@@ -221,10 +224,27 @@ def _accept_file_drops(web, httpd, holder: dict) -> None:
         GLib.idle_add(lambda: _open_in_window(httpd, holder, paths) or False)
         return True
 
+    def on_accept(_target, drop) -> bool:
+        formats = drop.get_formats() if drop is not None else None
+        if formats is None:
+            return False
+        try:
+            if formats.contain_mime_type("text/uri-list"):
+                return True
+            file_list = getattr(Gdk, "FileList", None)
+            if file_list is not None and formats.contain_gtype(file_list):
+                return True
+            if formats.contain_gtype(Gio.File):
+                return True
+        except Exception:
+            return False
+        return False
+
     for gtype in _drop_types(Gdk, Gio):
         target = Gtk.DropTarget.new(gtype, Gdk.DragAction.COPY)
         target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         target.connect("drop", on_drop)
+        target.connect("accept", on_accept)
         web.add_controller(target)
 
 
@@ -234,6 +254,8 @@ def _drop_types(Gdk, Gio) -> list:
     if file_list is not None:
         types.append(file_list)
     types.append(Gio.File)
+    # text/uri-list from Files. A plain str target would also match the
+    # photo list's text/plain drag onto the map.
     types.append(str)
     return types
 
@@ -269,10 +291,48 @@ def _paths_from_uri_list(text: str) -> list[str]:
         item = line.strip()
         if not item or item.startswith("#"):
             continue
+        if not item.startswith("file:"):
+            continue
         path = path_from_arg(item)
         if str(path):
             paths.append(str(path))
     return paths
+
+
+def _absolute_paths(paths: list[str], cwd: str | None) -> list[str]:
+    from pathlib import Path
+
+    base = Path(cwd) if cwd else Path.cwd()
+    resolved = []
+    for raw in paths:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = base / path
+        resolved.append(str(path))
+    return resolved
+
+
+def _forward_to_running(args) -> bool:
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gio, Gtk
+
+    app = Gtk.Application(
+        application_id="app.geophoto.GeoPhoto",
+        flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE | Gio.ApplicationFlags.HANDLES_OPEN,
+    )
+    app.register()
+    if not app.get_is_remote():
+        return False
+    argv = [sys.argv[0] if sys.argv else "geophoto"]
+    if args.port:
+        argv.extend(["--port", str(args.port)])
+    if args.host and args.host != "127.0.0.1":
+        argv.extend(["--host", args.host])
+    argv.extend(_absolute_paths(args.paths, os.getcwd()))
+    app.run(argv)
+    return True
 
 
 if __name__ == "__main__":
