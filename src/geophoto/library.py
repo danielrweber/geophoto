@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -36,25 +37,37 @@ class Library:
         self.folder: Path | None = None
         self.scanning = False
         self.error: str | None = None
+        self.recursive = True
+        self.select: list[str] = []
+        self.select_generation = 0
         self._photos: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._generation = 0
         self._revision = 0
         self._failed_thumbs: dict[str, tuple[float, bytes]] = {}
 
-    def open_folder(self, folder: Path) -> None:
+    def open_folder(self, folder: Path, *, recursive: bool = True, select: list[str] | None = None) -> None:
         folder = folder.expanduser().resolve()
         if not folder.is_dir():
             raise ValueError(f"{folder} is not a folder.")
+        chosen = [item for item in (select or []) if item]
         with self._lock:
             self._generation += 1
             generation = self._generation
             self.folder = folder
+            self.recursive = recursive
+            self.select = chosen
+            self.select_generation += 1
             self._photos = {}
             self.scanning = True
             self.error = None
-        thread = threading.Thread(target=self._scan, args=(folder, generation), daemon=True)
+        thread = threading.Thread(target=self._scan, args=(folder, generation, recursive), daemon=True)
         thread.start()
+
+    def open_targets(self, raw_paths: list[str]) -> dict:
+        folder, recursive, select = resolve_open_targets(raw_paths)
+        self.open_folder(folder, recursive=recursive, select=select)
+        return {"path": str(folder), "select": select, "recursive": recursive}
 
     def snapshot(self) -> dict:
         with self._lock:
@@ -62,8 +75,19 @@ class Library:
             folder = str(self.folder) if self.folder else ""
             scanning = self.scanning
             error = self.error
+            select = list(self.select)
+            select_generation = self.select_generation
+            recursive = self.recursive
         photos.sort(key=lambda photo: (photo.get("date") or "9999-99-99", photo["rel"].lower()))
-        return {"folder": folder, "scanning": scanning, "error": error, "photos": photos}
+        return {
+            "folder": folder,
+            "scanning": scanning,
+            "error": error,
+            "photos": photos,
+            "select": select,
+            "select_generation": select_generation,
+            "recursive": recursive,
+        }
 
     def resolve(self, rel: str) -> Path:
         with self._lock:
@@ -127,9 +151,9 @@ class Library:
             temporary.unlink(missing_ok=True)
         return image, True
 
-    def _scan(self, folder: Path, generation: int) -> None:
+    def _scan(self, folder: Path, generation: int, recursive: bool = True) -> None:
         try:
-            paths = list(_iter_photos(folder))
+            paths = list(_iter_photos(folder, recursive=recursive))
             with self._lock:
                 if generation != self._generation:
                     return
@@ -191,7 +215,49 @@ class Library:
                     self.scanning = False
 
 
-def _iter_photos(folder: Path):
+def path_from_arg(raw: str) -> Path:
+    text = str(raw or "").strip()
+    if text.startswith("file:"):
+        parsed = urllib.parse.urlparse(text)
+        text = urllib.parse.unquote(parsed.path)
+    return Path(text).expanduser()
+
+
+def resolve_open_targets(raw_paths: list[str]) -> tuple[Path, bool, list[str]]:
+    """A folder stays recursive. A photo opens its directory and names that photo."""
+    cleaned: list[Path] = []
+    for raw in raw_paths:
+        path = path_from_arg(raw)
+        if not str(path):
+            continue
+        if not path.exists():
+            raise ValueError(f"{path} does not exist.")
+        cleaned.append(path.resolve())
+    if not cleaned:
+        raise ValueError("Drop a photo, or open a folder.")
+    first = cleaned[0]
+    if first.is_dir():
+        return first, True, []
+    photos = [path for path in cleaned if path.is_file() and is_photo(path)]
+    if not photos:
+        raise ValueError(f"{first.name} is not a photo GeoPhoto can open.")
+    folder = photos[0].parent
+    select = [path.name for path in photos if path.parent == folder]
+    return folder, False, select
+
+
+def _iter_photos(folder: Path, recursive: bool = True):
+    if not recursive:
+        try:
+            names = sorted(folder.iterdir(), key=lambda path: path.name.lower())
+        except OSError:
+            return
+        for path in names:
+            if path.name.startswith(".") or path.name in _SKIP_NAMES:
+                continue
+            if path.is_file() and is_photo(path):
+                yield path
+        return
     for directory, dirnames, filenames in os.walk(folder):
         dirnames[:] = sorted(name for name in dirnames if not name.startswith(".") and name not in _SKIP_NAMES)
         for name in sorted(filenames):

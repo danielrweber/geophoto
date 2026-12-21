@@ -73,13 +73,28 @@ update-desktop-database ~/.local/share/applications
 gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor
 ```
 
-The desktop file is `share/geophoto.desktop`. It uses `Exec=geophoto` and `StartupWMClass=app.geophoto.GeoPhoto`, which matches the window. The install saves it as `app.geophoto.GeoPhoto.desktop` and points the local copy at `~/bin/geophoto`, so the menu starts the same command as a normal `geophoto` launch. If `~/bin/geophoto` is already a wrapper, the install leaves that file alone. On Apple Silicon with the Asahi Vulkan driver, `geophoto` sets `GSK_RENDERER=cairo` unless a renderer is already chosen.
+The desktop file is `share/geophoto.desktop`. It uses `Exec=geophoto %F` and `StartupWMClass=app.geophoto.GeoPhoto`, which matches the window. The install saves it as `app.geophoto.GeoPhoto.desktop` and points the local copy at `~/bin/geophoto`, so the menu starts the same command as a normal `geophoto` launch. If `~/bin/geophoto` is already a wrapper, the install leaves that file alone. On Apple Silicon with the Asahi Vulkan driver, `geophoto` sets `GSK_RENDERER=cairo` unless a renderer is already chosen.
+
+Omarchy's file manager is Files (`folio`). Install the Files plugin so a photo's right-click menu can open GeoPhoto. Files skips a plugin that is writable by anyone other than its owner, so the install copies the files and clears group and other write bits:
+
+```bash
+mkdir -p ~/.local/share/folio/plugins/geophoto
+install -m 644 share/folio/geophoto/manifest.json ~/.local/share/folio/plugins/geophoto/manifest.json
+install -m 755 share/folio/geophoto/open ~/.local/share/folio/plugins/geophoto/open
+chmod go-w ~/.local/share/folio/plugins/geophoto ~/.local/share/folio/plugins/geophoto/manifest.json ~/.local/share/folio/plugins/geophoto/open
+```
+
+Restart Files, or press F5 in a Files window, so it reads the plugin. The plugin looks for `geophoto` on `PATH`, then `~/bin/geophoto`.
 
 `geo "El Salvador"` does not need a Google key. `GOOGLE_MAPS_API_KEY` is optional. When it is set, `auto` sends the lookup to Google. `--provider osm` stays on Nominatim and Photon either way.
 
 ## The window
 
-`geophoto` opens the window. `--web` serves the same interface at `http://127.0.0.1:<port>/` without a window. The server listens only on localhost.
+`geophoto` opens the window. `--web` serves the same interface at `http://127.0.0.1:<port>/` without a window. The server listens only on localhost. `geophoto photo.jpg` opens that photo's directory and selects the photo. A second launch with another photo uses the window that is already open.
+
+In Files, drag one photo onto the GeoPhoto window. GeoPhoto opens that photo and the other photos in the same directory. Subfolders of that directory stay closed. Dropping a folder still opens the folder and includes subfolders.
+
+Right-click a photo in Files and choose **Open in GeoPhoto**. That does the same thing as the drop: the photo's directory opens, and that photo is selected. **Open With** can also start GeoPhoto, because the desktop file lists the photo types. Double-click stays with the default picture viewer.
 
 Open a folder. Subfolders are included. JPEG, HEIC/HEIF, DNG, and other common photo and raw types are listed. Each row shows a preview. HEIC and HEIF previews are decoded with libheif (`heif-convert`) when Pillow cannot open the file. Filters above the list are the date taken and a missing-geotag switch. Select shown selects the photos those filters leave visible.
 
