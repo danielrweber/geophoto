@@ -17,6 +17,7 @@ from PIL import Image
 from geophoto.map_theme import (
     TileError,
     _TILE_CACHE,
+    _forget_tile,
     classify_pixel,
     map_colors,
     palette_stamp,
@@ -92,6 +93,10 @@ OSM = {
     "secondary_casing_low": (0xA4, 0xB3, 0x29),
     "forest_label": (0x46, 0x67, 0x3B),
     "cycleway": (0x00, 0x00, 0xFF),
+    "cycleway_noaccess": (0x99, 0x99, 0xFF),
+    "cycleway_edge": (0x80, 0x80, 0xFF),
+    "bridleway": (0x00, 0x80, 0x00),
+    "secondary_edge": (0xF5, 0xF7, 0xCC),
     "railway": (0x70, 0x70, 0x70),
     "track": (0x99, 0x66, 0x00),
 }
@@ -127,6 +132,10 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(classify_pixel(*OSM["secondary_casing_low"]), "road")
         self.assertEqual(classify_pixel(*OSM["forest_label"]), "label")
         self.assertEqual(classify_pixel(*OSM["cycleway"]), "road")
+        self.assertEqual(classify_pixel(*OSM["cycleway_noaccess"]), "road")
+        self.assertEqual(classify_pixel(*OSM["cycleway_edge"]), "road")
+        self.assertEqual(classify_pixel(*OSM["bridleway"]), "road")
+        self.assertEqual(classify_pixel(*OSM["secondary_edge"]), "road")
         self.assertEqual(classify_pixel(*OSM["railway"]), "built")
         self.assertEqual(classify_pixel(*OSM["track"]), "road")
 
@@ -265,6 +274,22 @@ class ThemeTileTests(unittest.TestCase):
                 ):
                     with self.assertRaises(TileError):
                         render_theme_tile(4, 3, 2)
+
+    def test_forget_keeps_a_tile_another_request_already_repaired(self):
+        source = Image.new("RGB", (256, 256), OSM["water"])
+        raw = io.BytesIO()
+        source.save(raw, format="PNG")
+        repaired = raw.getvalue()
+        with TemporaryDirectory() as temporary:
+            with mock.patch.dict(os.environ, {"GEOPHOTO_CACHE_DIR": temporary}):
+                cache = Path(temporary) / "tiles" / "6" / "5"
+                cache.mkdir(parents=True)
+                path = cache / "4.png"
+                path.write_bytes(repaired)
+                _TILE_CACHE[(6, 5, 4)] = repaired
+                _forget_tile(6, 5, 4, expected=b"not-a-png")
+                self.assertEqual(path.read_bytes(), repaired)
+                self.assertEqual(_TILE_CACHE.get((6, 5, 4)), repaired)
 
 
 class ThemeTileServerTests(unittest.TestCase):
