@@ -126,7 +126,7 @@ def classify_pixel(red: int, green: int, blue: int) -> str:
     if green > red + 6 and green > blue + 2 and 70 <= hue_deg <= 165 and sat >= 0.08 and lum > 0.50:
         return "park"
     if 70 <= hue_deg <= 165 and sat >= 0.45 and green > red + 10 and green >= blue and 0.25 <= lum <= 0.55:
-        return "road"
+        return "label"
     if 55 <= hue_deg <= 80 and sat >= 0.40 and value <= 0.75:
         return "road"
     if 58 <= hue_deg <= 72 and sat >= 0.12 and lum >= 0.90:
