@@ -18,7 +18,7 @@ from geophoto.metadata import GeoUpdate, MetadataError, apply_written, read_many
 from geophoto.reverse_geo import reverse_lookup, reverse_place
 from geophoto.settings import Settings, load_settings, normalize_map_style, save_settings
 from geophoto.tagging import PhotoRef, commit, plan_writes
-from geophoto.map_theme import normalize_tile, palette_stamp, render_theme_tile
+from geophoto.map_theme import TileError, normalize_tile, palette_stamp, render_theme_tile
 from geophoto.theme import load_palette, readable_palette, theme_payload
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
@@ -188,7 +188,11 @@ def _handler(state: State):
             except ValueError:
                 self._json(400, {"error": "Map tile is out of range."})
                 return
-            raw = render_theme_tile(zoom, column, row)
+            try:
+                raw = render_theme_tile(zoom, column, row)
+            except TileError as exc:
+                self._json(502, {"error": str(exc)})
+                return
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(raw)))

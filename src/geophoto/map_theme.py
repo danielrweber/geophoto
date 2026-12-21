@@ -1,8 +1,8 @@
 """Recolor OpenStreetMap tiles from the live Omarchy palette.
 
 Theme style still starts from the street tiles. Each pixel is classed as land,
-water, park, road, or label, then painted with background, foreground, accent,
-and the other colors.toml colors the window already loads.
+water, park, built, road, or label, then painted with background, foreground,
+accent, and the other colors.toml colors the window already loads.
 """
 
 from __future__ import annotations
@@ -23,9 +23,14 @@ from geophoto.theme import _contrast, _hex, _mix, _rgb, load_palette, readable_p
 OSM_TILE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 USER_AGENT = "GeoPhoto/0.1 (theme map; localhost)"
 MAX_ZOOM = 19
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _TILE_LOCK = threading.Lock()
 _TILE_CACHE: dict[tuple[int, int, int], bytes] = {}
 _CACHE_LIMIT = 256
+
+
+class TileError(Exception):
+    """The street tile could not be loaded or decoded."""
 
 
 def tile_cache_dir() -> Path:
@@ -114,21 +119,41 @@ def classify_pixel(red: int, green: int, blue: int) -> str:
     hue_deg = hue * 360.0
     lum = (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255.0
     low, high = min(red, green, blue), max(red, green, blue)
-    if blue > red + 6 and blue + 8 >= green and 165 <= hue_deg <= 230 and sat >= 0.08 and lum > 0.35:
+    if blue > red + 6 and blue + 8 >= green and 165 <= hue_deg <= 230 and 0.08 <= sat <= 0.55 and lum > 0.35:
         return "water"
-    if green > red + 6 and green > blue + 2 and 55 <= hue_deg <= 165 and sat >= 0.08 and lum > 0.28:
+    if 200 <= hue_deg <= 250 and sat >= 0.70 and value >= 0.65 and blue > red + 20:
+        return "road"
+    if green > red + 6 and green > blue + 2 and 70 <= hue_deg <= 165 and sat >= 0.08 and lum > 0.50:
         return "park"
-    if lum < 0.28 and sat < 0.45:
-        return "label"
-    if (hue_deg <= 18 or hue_deg >= 330) and sat >= 0.18 and value >= 0.55:
+    if 55 <= hue_deg <= 80 and sat >= 0.40 and value <= 0.75:
+        return "road"
+    if 58 <= hue_deg <= 72 and sat >= 0.18 and lum >= 0.88:
+        return "road"
+    if 58 <= hue_deg <= 80 and sat >= 0.12 and lum > 0.55:
+        return "park"
+    if (hue_deg <= 18 or hue_deg >= 330) and sat >= 0.28 and value >= 0.50:
         return "major"
-    if 18 < hue_deg <= 70 and sat >= 0.12 and value >= 0.62:
+    if (hue_deg <= 20 or hue_deg >= 330) and sat >= 0.08 and lum >= 0.80:
+        return "built"
+    if 18 < hue_deg <= 55 and sat >= 0.30 and value >= 0.40:
         return "road"
-    if low >= 246 and (high - low) <= 12:
+    if 25 <= hue_deg <= 50 and sat >= 0.50 and 0.28 <= lum <= 0.55:
         return "road"
+    if lum < 0.40 and sat < 0.80:
+        return "label"
+    if 28 <= hue_deg <= 55 and sat < 0.30 and lum >= 0.80:
+        return "land"
+    if high == low and lum >= 0.84:
+        return "road"
+    if 220 <= hue_deg <= 255 and 0.02 <= sat <= 0.10 and lum >= 0.82:
+        return "road"
+    if 15 <= hue_deg <= 40 and 0.04 <= sat <= 0.14 and 0.74 <= lum <= 0.86:
+        return "built"
     if 22 <= hue_deg <= 58 and sat <= 0.12 and lum >= 0.80:
         return "land"
-    if sat <= 0.07 and lum >= 0.72:
+    if sat <= 0.08 and 0.38 <= lum < 0.84:
+        return "built"
+    if sat <= 0.08 and lum >= 0.72:
         return "built"
     return "land"
 
@@ -161,11 +186,14 @@ def recolor_tile(image: Image.Image, colors: dict[str, str] | None = None) -> Im
 def render_theme_tile(zoom: int, column: int, row: int, palette: dict[str, str] | None = None) -> bytes:
     zoom, column, row = normalize_tile(zoom, column, row)
     raw = _osm_tile(zoom, column, row)
-    colors = map_colors(palette)
     if raw is None:
-        image = Image.new("RGB", (256, 256), colors["land"])
-    else:
+        raise TileError("The street tile could not be loaded.")
+    colors = map_colors(palette)
+    try:
         image = recolor_tile(Image.open(io.BytesIO(raw)), colors)
+    except Exception as exc:
+        _forget_tile(zoom, column, row)
+        raise TileError("The street tile could not be decoded.") from exc
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
@@ -224,16 +252,19 @@ def _osm_tile(zoom: int, column: int, row: int) -> bytes | None:
     with _TILE_LOCK:
         cached = _TILE_CACHE.get(key)
     if cached is not None:
-        return cached
-    path = tile_cache_dir() / str(zoom) / str(column) / f"{row}.png"
+        if _valid_png(cached):
+            return cached
+        _forget_tile(zoom, column, row)
+    path = _tile_path(zoom, column, row)
     if path.is_file():
         try:
             raw = path.read_bytes()
         except OSError:
             raw = b""
-        if raw:
+        if _valid_png(raw):
             _remember(key, raw)
             return raw
+        _forget_tile(zoom, column, row)
     request = urllib.request.Request(
         OSM_TILE.format(z=zoom, x=column, y=row),
         headers={"User-Agent": USER_AGENT, "Accept": "image/png"},
@@ -243,15 +274,50 @@ def _osm_tile(zoom: int, column: int, row: int) -> bytes | None:
             raw = response.read()
     except (urllib.error.URLError, TimeoutError, OSError):
         return None
-    if not raw:
+    if not _valid_png(raw):
         return None
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(raw)
-    except OSError:
-        pass
+    _write_tile(path, raw)
     _remember(key, raw)
     return raw
+
+
+def _tile_path(zoom: int, column: int, row: int) -> Path:
+    return tile_cache_dir() / str(zoom) / str(column) / f"{row}.png"
+
+
+def _valid_png(raw: bytes) -> bool:
+    if not raw.startswith(PNG_MAGIC):
+        return False
+    try:
+        with Image.open(io.BytesIO(raw)) as image:
+            image.load()
+        return True
+    except Exception:
+        return False
+
+
+def _write_tile(path: Path, raw: bytes) -> None:
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_bytes(raw)
+        tmp.replace(path)
+    except OSError:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def _forget_tile(zoom: int, column: int, row: int) -> None:
+    key = (zoom, column, row)
+    with _TILE_LOCK:
+        _TILE_CACHE.pop(key, None)
+    path = _tile_path(zoom, column, row)
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def _remember(key: tuple[int, int, int], raw: bytes) -> None:
