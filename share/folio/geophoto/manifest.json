@@ -1,0 +1,13 @@
+{
+  "folio": 1,
+  "actions": [
+    {
+      "id": "open",
+      "label": "Open in GeoPhoto",
+      "types": ["image/*"],
+      "files": true,
+      "command": ["./open"],
+      "detach": true
+    }
+  ]
+}

@@ -187,10 +187,14 @@ def _handler(state: State):
 
         def _open(self) -> None:
             body = self._body()
-            folder = Path(str(body.get("path") or "")).expanduser()
-            state.library.open_folder(folder)
-            _remember_folder(folder.resolve())
-            self._json(200, {"path": str(folder.resolve())})
+            raw_paths = body.get("paths")
+            if isinstance(raw_paths, list) and raw_paths:
+                opened = state.library.open_targets([str(item) for item in raw_paths])
+            else:
+                opened = state.library.open_targets([str(body.get("path") or "")])
+            folder = Path(opened["path"])
+            _remember_folder(folder)
+            self._json(200, opened)
 
         def _browse(self) -> None:
             if state.browse is None:

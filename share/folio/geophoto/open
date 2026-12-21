@@ -1,0 +1,27 @@
+#!/bin/sh
+# Open GeoPhoto on the selected photo and the other photos in its directory.
+set -eu
+
+find_geophoto() {
+  if command -v geophoto >/dev/null 2>&1; then
+    command -v geophoto
+    return 0
+  fi
+  if [ -x "${HOME}/bin/geophoto" ]; then
+    printf '%s\n' "${HOME}/bin/geophoto"
+    return 0
+  fi
+  return 1
+}
+
+if [ "$#" -lt 1 ]; then
+  echo "Select a photo first." >&2
+  exit 1
+fi
+
+bin=$(find_geophoto) || {
+  echo "GeoPhoto is not installed. Put geophoto on PATH or in ~/bin." >&2
+  exit 1
+}
+
+exec "$bin" "$@"
