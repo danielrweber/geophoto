@@ -210,13 +210,13 @@ class LookupTests(unittest.TestCase):
             "name": "Phoenix Airfield",
             "address": {"aeroway": "Phoenix Airfield", "road": "Phoenix Sea Ice Shortcut"},
         }
-        country = {"countryName": "Antarctica", "countryCode": "AQ"}
+        country = {"country": "Antarctica", "country_code": "AQ"}
         with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload), mock.patch(
             "geophoto.reverse_geo.fetch_json", return_value=country
         ) as fetch:
             place = reverse_place(-77.956086, 166.757097)
         fetch.assert_called_once()
-        self.assertIn("bigdatacloud.net", fetch.call_args[0][0])
+        self.assertIn("geocoding.sh", fetch.call_args[0][0])
         self.assertEqual(place.city, "Phoenix Airfield")
         self.assertEqual(place.state, "")
         self.assertEqual(place.country, "Antarctica")
@@ -231,12 +231,24 @@ class LookupTests(unittest.TestCase):
         }
         with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload), mock.patch(
             "geophoto.reverse_geo.fetch_json",
-            return_value={"countryName": "Antarctica", "countryCode": "aq"},
+            return_value={"country": "Antarctica", "country_code": "aq"},
         ):
             place = reverse_place(-77.956086, 166.757097)
         self.assertEqual(place.city, "Phoenix Airfield")
         self.assertEqual(place.country, "Antarctica")
         self.assertEqual(place.country_code, "AQ")
+
+    def test_reverse_place_does_not_repeat_the_named_feature_as_sublocation(self):
+        payload = {
+            "display_name": "Civic Center, Example",
+            "name": "Civic Center",
+            "address": {"locality": "Civic Center", "country": "United States", "country_code": "us"},
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload):
+            place = reverse_place(39.7392, -104.9903)
+        self.assertEqual(place.city, "Civic Center")
+        self.assertEqual(place.sublocation, "")
+        self.assertEqual(place.country, "United States")
 
     def test_reverse_place_keeps_nominatim_country_and_skips_the_fallback(self):
         payload = {

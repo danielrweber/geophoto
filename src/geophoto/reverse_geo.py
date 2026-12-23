@@ -2,8 +2,8 @@
 
 Nominatim fills city, state, country, and sublocation. When Nominatim has no
 city, a named feature such as the place name or aeroway fills City. When
-country or country code is missing, BigDataCloud fills those two fields.
-Open-Meteo fills elevation in meters. Either lookup can fail without
+country or country code is missing, a second country lookup fills those two
+fields. Open-Meteo fills elevation in meters. Either lookup can fail without
 discarding the coordinates.
 """
 
@@ -108,6 +108,8 @@ def _reverse_nominatim(lat: float, lon: float) -> Place:
             break
     if not city:
         city = _named_feature(data, address)
+    if city and sublocation == city:
+        sublocation = ""
     if not country or not code:
         fallback_country, fallback_code = _country_lookup(lat, lon)
         if not country:
@@ -147,12 +149,11 @@ def _named_feature(data: dict, address: dict) -> str:
 
 
 def _country_lookup(lat: float, lon: float) -> tuple[str, str]:
-    """Country and ISO code from BigDataCloud when Nominatim omitted them."""
-    url = "https://api.bigdatacloud.net/data/reverse-geocode-client?" + urllib.parse.urlencode(
+    """Country and ISO code from a server-side lookup when Nominatim omitted them."""
+    url = "https://geocoding.sh/reverse-geocode?" + urllib.parse.urlencode(
         {
-            "latitude": f"{lat:.6f}",
-            "longitude": f"{lon:.6f}",
-            "localityLanguage": "en",
+            "lat": f"{lat:.6f}",
+            "lon": f"{lon:.6f}",
         }
     )
     try:
@@ -161,8 +162,8 @@ def _country_lookup(lat: float, lon: float) -> tuple[str, str]:
         return "", ""
     if not isinstance(data, dict):
         return "", ""
-    country = str(data.get("countryName") or "").strip()
-    code = str(data.get("countryCode") or "").strip().upper()
+    country = str(data.get("country") or "").strip()
+    code = str(data.get("country_code") or "").strip().upper()
     return country, code
 
 

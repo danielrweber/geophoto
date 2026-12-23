@@ -1038,6 +1038,7 @@ async function fillFromPanel() {
       altitude.value = String(data.altitude);
       altitude.dataset.dirty = "1";
       altitude.dataset.mixed = "0";
+      altitude.placeholder = "";
     }
     if (!data.reverse_error) {
       for (const key of PLACE_FIELDS) {
@@ -1045,6 +1046,7 @@ async function fillFromPanel() {
         input.value = data[key] || "";
         input.dataset.dirty = "1";
         input.dataset.mixed = "0";
+        input.placeholder = "";
       }
     }
     const placeFound = ["city", "state", "country", "sublocation"].some(
