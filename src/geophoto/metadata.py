@@ -305,7 +305,11 @@ def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
     if kind in {"jpeg", "heic"}:
         from geophoto.rapidraw_cache import refresh_rrdata
 
-        refresh_rrdata(path, read_info(path))
+        try:
+            refresh_rrdata(path, read_info(path))
+        except (MetadataError, OSError) as exc:
+            cache_warning = f"Wrote the photo, but could not update the RapidRAW cache: {exc}"
+            warning = f"{warning} {cache_warning}" if warning else cache_warning
     return True, warning
 
 

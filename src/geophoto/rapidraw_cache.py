@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 from pathlib import Path
 
 from geophoto.metadata import GeoInfo
@@ -80,8 +81,6 @@ def _apply_geo(payload: dict, info: GeoInfo) -> dict:
     exif = payload.get("exif")
     if isinstance(exif, dict):
         updated["exif"] = _apply_exif(dict(exif), info)
-    elif info.has_gps or any(location.values()):
-        updated["exif"] = _apply_exif({}, info)
     return updated
 
 
@@ -123,7 +122,13 @@ def _dms(value: float) -> str:
     degrees = int(absolute)
     minutes_full = (absolute - degrees) * 60
     minutes = int(minutes_full)
-    seconds = (minutes_full - minutes) * 60
+    seconds = round((minutes_full - minutes) * 60, 4)
+    if seconds >= 60:
+        seconds = 0.0
+        minutes += 1
+    if minutes >= 60:
+        minutes = 0
+        degrees += 1
     second_text = f"{seconds:.4f}".rstrip("0").rstrip(".")
     return f"{degrees} deg {minutes} min {second_text} sec"
 
@@ -142,8 +147,12 @@ def _heading(value: float) -> str:
 
 def _write_cache(cache: Path, payload: dict) -> None:
     mode = cache.stat().st_mode
-    temporary = cache.with_name(cache.name + ".tmp")
+    temporary = cache.with_name(f"{cache.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
-    temporary.write_text(text, encoding="utf-8")
-    os.chmod(temporary, mode)
-    os.replace(temporary, cache)
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.chmod(temporary, mode)
+        os.replace(temporary, cache)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise

@@ -4,11 +4,13 @@ import shutil
 import subprocess
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from tempfile import TemporaryDirectory
 
 from PIL import Image
 
 from geophoto.metadata import GeoUpdate, classify, exiftool_bin, read_info, sidecar_path, write_geo
+from geophoto.rapidraw_cache import _dms
 from geophoto.tagging import PhotoRef, commit, plan_writes
 
 
@@ -326,7 +328,7 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(payload["exif"]["City"], "Phoenix Airfield")
             self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
             self.assertEqual(sidecar.read_text(encoding="utf-8"), "keep this xmp\n")
-            self.assertFalse((folder / "frame.jpg.rrdata.tmp").exists())
+            self.assertEqual(list(folder.glob("*.tmp")), [])
 
     def test_jpeg_write_does_not_create_a_rapidraw_cache(self):
         with TemporaryDirectory() as temporary:
@@ -398,6 +400,52 @@ class MetadataTests(unittest.TestCase):
             cache.write_text(json.dumps(original, indent=2) + "\n", encoding="utf-8")
             write_geo(path, GeoUpdate(lat=1.5, lon=2.5, city="Keep cache"))
             self.assertEqual(json.loads(cache.read_text(encoding="utf-8")), original)
+
+    def test_jpeg_write_succeeds_when_the_rapidraw_cache_cannot_be_updated(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            path = folder / "frame.jpg"
+            _jpeg(path)
+            cache = folder / "frame.jpg.rrdata"
+            cache.write_text(json.dumps({"version": 1, "exif": {"Make": "SONY"}}, indent=2) + "\n", encoding="utf-8")
+            with patch("geophoto.rapidraw_cache.refresh_rrdata", side_effect=OSError("cache is busy")):
+                changed, warning = write_geo(path, GeoUpdate(lat=-77.956086, lon=166.757097, city="Phoenix Airfield"))
+            self.assertTrue(changed)
+            self.assertIsNotNone(warning)
+            self.assertIn("RapidRAW cache", warning)
+            info = read_info(path)
+            self.assertAlmostEqual(info.lat, -77.956086, places=5)
+            self.assertEqual(info.city, "Phoenix Airfield")
+            self.assertEqual(json.loads(cache.read_text(encoding="utf-8"))["exif"], {"Make": "SONY"})
+
+    def test_jpeg_write_does_not_invent_a_partial_exif_cache(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            path = folder / "frame.jpg"
+            _jpeg(path)
+            cache = folder / "frame.jpg.rrdata"
+            cache.write_text(json.dumps({"version": 1, "rating": 4}, indent=2) + "\n", encoding="utf-8")
+            write_geo(
+                path,
+                GeoUpdate(
+                    lat=-77.956086,
+                    lon=166.757097,
+                    city="Phoenix Airfield",
+                    country="Antarctica",
+                    country_code="AQ",
+                ),
+            )
+            payload = json.loads(cache.read_text(encoding="utf-8"))
+            self.assertEqual(payload["rating"], 4)
+            self.assertNotIn("exif", payload)
+            self.assertAlmostEqual(payload["gps"]["lat"], -77.956086, places=6)
+            self.assertEqual(payload["location"]["city"], "Phoenix Airfield")
+
+    def test_dms_carries_rounded_sixty_seconds(self):
+        self.assertEqual(_dms(59.99996 / 3600), "0 deg 1 min 0 sec")
+        self.assertEqual(_dms((59 * 60 + 59.99996) / 3600), "1 deg 0 min 0 sec")
+        self.assertNotIn("60 sec", _dms(59.99996 / 3600))
+        self.assertEqual(_dms(-77.956086), "77 deg 57 min 21.9096 sec")
 
 
 class BackupTests(unittest.TestCase):
