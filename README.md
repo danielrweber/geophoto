@@ -42,7 +42,7 @@ On Debian or Ubuntu the same tools are `libimage-exiftool-perl`, `wl-clipboard`,
 Install the launcher so GeoPhoto shows up in the applications menu and in search:
 
 ```bash
-mkdir -p ~/bin ~/.local/share/applications ~/.local/share/icons/hicolor/128x128/apps ~/.local/share/icons/hicolor/scalable/apps
+mkdir -p ~/bin ~/.local/share/applications ~/.local/share/dbus-1/services ~/.local/share/icons/hicolor/128x128/apps ~/.local/share/icons/hicolor/scalable/apps
 if [ ! -e ~/bin/geophoto ] || [ -L ~/bin/geophoto ]; then
   ln -sfn "$(pwd)/geophoto" ~/bin/geophoto
 fi
@@ -67,13 +67,16 @@ source = Path("share/geophoto.desktop").read_text()
 launcher = str(Path.home() / "bin" / "geophoto")
 target = Path.home() / ".local/share/applications/app.geophoto.GeoPhoto.desktop"
 target.write_text(source.replace("Exec=geophoto", "Exec=" + desktop_exec(launcher), 1))
+service = Path("share/app.geophoto.GeoPhoto.service").read_text()
+service_target = Path.home() / ".local/share/dbus-1/services/app.geophoto.GeoPhoto.service"
+service_target.write_text(service.replace("Exec=geophoto", "Exec=" + launcher, 1))
 PY
 rm -f ~/.local/share/applications/geophoto.desktop
 update-desktop-database ~/.local/share/applications
 gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor
 ```
 
-The desktop file is `share/geophoto.desktop`. It uses `Exec=geophoto %F` and `StartupWMClass=app.geophoto.GeoPhoto`, which matches the window. The install saves it as `app.geophoto.GeoPhoto.desktop` and points the local copy at `~/bin/geophoto`, so the menu starts the same command as a normal `geophoto` launch. If `~/bin/geophoto` is already a wrapper, the install leaves that file alone. On Apple Silicon with the Asahi Vulkan driver, `geophoto` sets `GSK_RENDERER=cairo` unless a renderer is already chosen.
+The desktop file is `share/geophoto.desktop`. It uses `Exec=geophoto %F`, `DBusActivatable=true`, and `StartupWMClass=app.geophoto.GeoPhoto`, which matches the window. The install saves it as `app.geophoto.GeoPhoto.desktop` and points the local copy at `~/bin/geophoto`, so the menu starts the same command as a normal `geophoto` launch. It also installs `~/.local/share/dbus-1/services/app.geophoto.GeoPhoto.service`, so Open With can start GeoPhoto through D-Bus when the calling app's GLib cannot find `gio-launch-desktop`. If `~/bin/geophoto` is already a wrapper, the install leaves that file alone. On Apple Silicon with the Asahi Vulkan driver, `geophoto` sets `GSK_RENDERER=cairo` unless a renderer is already chosen. When GeoPhoto is started from an AppDir or AppImage such as RapidRAW, `geophoto` drops that bundle's library and Python paths so the window still opens.
 
 Omarchy's file manager is Files (`folio`). Install the Files plugin so a photo's right-click menu can open GeoPhoto. Files skips a plugin that is writable by anyone other than its owner, so the install copies the files and clears group and other write bits:
 
