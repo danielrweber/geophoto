@@ -302,6 +302,10 @@ def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
             str(target),
         ]
     )
+    if kind in {"jpeg", "heic"}:
+        from geophoto.rapidraw_cache import refresh_rrdata
+
+        refresh_rrdata(path, read_info(path))
     return True, warning
 
 

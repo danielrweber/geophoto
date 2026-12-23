@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import unittest
 from pathlib import Path
@@ -261,6 +262,142 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(cleared.city, "")
             self.assertAlmostEqual(cleared.lat, 40.7, places=4)
             self.assertAlmostEqual(cleared.heading, 180, places=2)
+
+    def test_jpeg_write_updates_an_existing_rapidraw_cache(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            path = folder / "frame.jpg"
+            _jpeg(path)
+            sidecar = folder / "frame.xmp"
+            sidecar.write_text("keep this xmp\n", encoding="utf-8")
+            cache = folder / "frame.jpg.rrdata"
+            cache.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "rating": 5,
+                        "flag": "pick",
+                        "title": "Keep this title",
+                        "caption": "Keep this caption",
+                        "tags": ["user:keep"],
+                        "exif": {
+                            "Make": "SONY",
+                            "Model": "ILCE-7RM5",
+                            "DateTimeOriginal": "2023:09:12 12:22:03",
+                        },
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.chmod(cache, 0o600)
+            write_geo(
+                path,
+                GeoUpdate(
+                    lat=-77.956086,
+                    lon=166.757097,
+                    altitude=9,
+                    write_altitude=True,
+                    city="Phoenix Airfield",
+                    country="Antarctica",
+                    country_code="AQ",
+                ),
+            )
+            payload = json.loads(cache.read_text(encoding="utf-8"))
+            self.assertEqual(payload["rating"], 5)
+            self.assertEqual(payload["flag"], "pick")
+            self.assertEqual(payload["title"], "Keep this title")
+            self.assertEqual(payload["caption"], "Keep this caption")
+            self.assertEqual(payload["tags"], ["user:keep"])
+            self.assertEqual(payload["exif"]["Make"], "SONY")
+            self.assertEqual(payload["exif"]["Model"], "ILCE-7RM5")
+            self.assertEqual(payload["exif"]["GPSLatitudeRef"], "S")
+            self.assertEqual(payload["exif"]["GPSLongitudeRef"], "E")
+            self.assertIn("deg", payload["exif"]["GPSLatitude"])
+            self.assertIn("min", payload["exif"]["GPSLatitude"])
+            self.assertIn("sec", payload["exif"]["GPSLatitude"])
+            self.assertAlmostEqual(payload["gps"]["lat"], -77.956086, places=6)
+            self.assertAlmostEqual(payload["gps"]["lon"], 166.757097, places=6)
+            self.assertEqual(payload["gps"]["alt"], 9)
+            self.assertEqual(payload["location"]["city"], "Phoenix Airfield")
+            self.assertEqual(payload["location"]["country"], "Antarctica")
+            self.assertEqual(payload["location"]["country_code"], "AQ")
+            self.assertEqual(payload["exif"]["City"], "Phoenix Airfield")
+            self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(sidecar.read_text(encoding="utf-8"), "keep this xmp\n")
+            self.assertFalse((folder / "frame.jpg.rrdata.tmp").exists())
+
+    def test_jpeg_write_does_not_create_a_rapidraw_cache(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            path = folder / "frame.jpg"
+            _jpeg(path)
+            write_geo(path, GeoUpdate(lat=-77.956086, lon=166.757097, city="Phoenix Airfield"))
+            self.assertFalse((folder / "frame.jpg.rrdata").exists())
+            self.assertEqual(list(folder.glob("*.rrdata")), [])
+
+    def test_heic_write_updates_an_existing_rapidraw_cache(self):
+        if shutil.which("heif-enc") is None:
+            self.skipTest("heif-enc is needed to make a HEIC")
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            source = folder / "source.jpg"
+            _jpeg(source)
+            path = folder / "frame.heic"
+            encoded = subprocess.run(
+                ["heif-enc", "-q", "80", str(source), "-o", str(path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if encoded.returncode != 0 or not path.is_file():
+                self.skipTest("this libheif build cannot encode a HEIC")
+            cache = folder / "frame.heic.rrdata"
+            cache.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "rating": 3,
+                        "exif": {"Make": "Apple", "Model": "iPhone"},
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            write_geo(
+                path,
+                GeoUpdate(
+                    lat=-77.956086,
+                    lon=166.757097,
+                    city="Phoenix Airfield",
+                    country="Antarctica",
+                    country_code="AQ",
+                ),
+            )
+            payload = json.loads(cache.read_text(encoding="utf-8"))
+            self.assertEqual(payload["rating"], 3)
+            self.assertEqual(payload["exif"]["Make"], "Apple")
+            self.assertEqual(payload["exif"]["GPSLatitudeRef"], "S")
+            self.assertEqual(payload["exif"]["GPSLongitudeRef"], "E")
+            self.assertAlmostEqual(payload["gps"]["lat"], -77.956086, places=6)
+            self.assertEqual(payload["location"]["city"], "Phoenix Airfield")
+
+    def test_tiff_write_leaves_a_rapidraw_cache_alone(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            path = folder / "frame.tif"
+            Image.new("RGB", (24, 16), (20, 40, 60)).save(path, "TIFF")
+            cache = folder / "frame.tif.rrdata"
+            original = {
+                "version": 1,
+                "rating": 2,
+                "exif": {"Make": "SONY"},
+            }
+            cache.write_text(json.dumps(original, indent=2) + "\n", encoding="utf-8")
+            write_geo(path, GeoUpdate(lat=1.5, lon=2.5, city="Keep cache"))
+            self.assertEqual(json.loads(cache.read_text(encoding="utf-8")), original)
 
 
 class BackupTests(unittest.TestCase):
