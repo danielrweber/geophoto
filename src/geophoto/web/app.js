@@ -6,6 +6,7 @@ const PANEL_FIELDS = ["coordinates", ...NUMBER_FIELDS, ...PLACE_FIELDS];
 const photos = new Map();
 const selected = new Set();
 const pendingPlaces = new Map();
+let lookupGeneration = 0;
 let order = [];
 let anchor = null;
 let previewTop = null;
@@ -131,7 +132,10 @@ for (const id of PANEL_FIELDS) {
   document.getElementById(id).addEventListener("input", (event) => {
     event.target.dataset.dirty = "1";
     event.target.dataset.mixed = "0";
-    if (id === "coordinates") pendingPlaces.clear();
+    if (id === "coordinates") {
+      lookupGeneration += 1;
+      pendingPlaces.clear();
+    }
     if (id === "heading") renderHeading();
   });
 }
@@ -340,6 +344,7 @@ async function refreshPhotos(schedule, keepDirty) {
   const { data } = await api("/api/photos");
   if ((data.folder || "") !== openFolder) {
     openFolder = data.folder || "";
+    lookupGeneration += 1;
     pendingPlaces.clear();
     selected.clear();
     anchor = null;
@@ -1041,6 +1046,7 @@ async function fillFromPanel() {
     await fillMixedSelection();
     return;
   }
+  lookupGeneration += 1;
   pendingPlaces.clear();
   if (!parsed) {
     const raw = document.getElementById("coordinates").value.trim();
@@ -1097,17 +1103,31 @@ async function fillMixedSelection() {
     setStatus("Select photos first.");
     return;
   }
+  const generation = ++lookupGeneration;
+  const folder = openFolder;
+  const selection = ids.join("\n");
   setStatus("Looking up each photo…");
   try {
     const { data } = await api("/api/reverse-selection", { ids });
+    if (
+      generation !== lookupGeneration
+      || folder !== openFolder
+      || selection !== selectedIds().join("\n")
+    ) {
+      return;
+    }
     pendingPlaces.clear();
     const places = data.places || {};
     for (const [id, place] of Object.entries(places)) {
       pendingPlaces.set(id, place);
     }
+    for (const name of ["altitude", ...PLACE_FIELDS]) {
+      document.getElementById(name).dataset.dirty = "0";
+    }
     fillPanel(true);
     setStatus(data.message || "Place lookup finished. Apply writes them.");
   } catch (error) {
+    if (generation !== lookupGeneration || folder !== openFolder) return;
     setStatus(error.message);
   }
 }
@@ -1196,6 +1216,7 @@ function applyPendingPlaces(ids) {
 }
 
 async function submitWrite(body, preface) {
+  lookupGeneration += 1;
   try {
     const { status, data } = await api("/api/write", body);
     if (status === 409 && data.need_confirm) {

@@ -54,12 +54,21 @@ def coordinate_key(lat: float, lon: float) -> tuple[float, float]:
 
 
 def reverse_lookups(points: list[tuple[float, float]]) -> dict[tuple[float, float], Place]:
-    """Look up each distinct coordinate once. Shared pins reuse one result."""
+    """Look up each distinct coordinate once. Shared pins reuse one result.
+
+    One pin that fails does not stop the others.
+    """
     found: dict[tuple[float, float], Place] = {}
     for lat, lon in points:
         key = coordinate_key(lat, lon)
-        if key not in found:
+        if key in found:
+            continue
+        try:
             found[key] = reverse_lookup(lat, lon)
+        except Exception as exc:
+            failed = Place(lat=lat, lon=lon)
+            failed.reverse_error = str(exc) or "Place lookup failed."
+            found[key] = failed
     return found
 
 
@@ -77,6 +86,8 @@ def reverse_lookup(lat: float, lon: float) -> Place:
             place.altitude = elevation_future.result()
         except GeocodeError as exc:
             place.elevation_error = str(exc)
+        except Exception as exc:
+            place.elevation_error = str(exc) or "Elevation was not found."
     if filled is not None:
         place.city = filled.city
         place.state = filled.state
@@ -188,9 +199,12 @@ def _elevation(lat: float, lon: float) -> float:
     )
     data = fetch_json(url, {"User-Agent": USER_AGENT})
     values = data.get("elevation") if isinstance(data, dict) else None
-    if not isinstance(values, list) or not values:
+    if not isinstance(values, list) or not values or values[0] is None:
         raise GeocodeError("Elevation was not in the Open-Meteo response.")
-    return float(values[0])
+    try:
+        return float(values[0])
+    except (TypeError, ValueError) as exc:
+        raise GeocodeError("Elevation was not in the Open-Meteo response.") from exc
 
 
 def _first(address: dict, *keys: str) -> str:
