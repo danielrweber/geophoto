@@ -15,7 +15,7 @@ from geophoto.geocode import GeocodeError, lookup
 from geophoto.immich import refresh_paths
 from geophoto.library import Library
 from geophoto.metadata import GeoUpdate, MetadataError, apply_written, read_many
-from geophoto.reverse_geo import reverse_lookup, reverse_place
+from geophoto.reverse_geo import Place, coordinate_key, reverse_lookup, reverse_lookups, reverse_place
 from geophoto.settings import Settings, load_settings, normalize_map_style, save_settings
 from geophoto.tagging import PhotoRef, commit, plan_writes
 from geophoto.map_theme import TileError, normalize_tile, palette_stamp, render_theme_tile
@@ -109,6 +109,8 @@ def _handler(state: State):
                     self._geocode()
                 elif method == "POST" and path == "/api/reverse":
                     self._reverse()
+                elif method == "POST" and path == "/api/reverse-selection":
+                    self._reverse_selection()
                 elif method == "POST" and path == "/api/write":
                     self._write()
                 elif method == "POST" and path == "/api/refresh-places":
@@ -274,8 +276,66 @@ def _handler(state: State):
                 },
             )
 
+        def _reverse_selection(self) -> None:
+            body = self._body()
+            ids = body.get("ids") or []
+            if not isinstance(ids, list) or not ids:
+                raise ValueError("Select at least one photo.")
+            resolved: list[tuple[str, Path]] = []
+            for rel in ids:
+                if not isinstance(rel, str):
+                    raise ValueError("A photo id was not a string.")
+                resolved.append((rel, state.library.resolve(rel)))
+            fresh = read_many([path for _, path in resolved])
+            skipped: list[str] = []
+            failed: list[dict] = []
+            located: list[tuple[str, float, float]] = []
+            for rel, path in resolved:
+                info = fresh.get(str(path)) or fresh.get(str(path.resolve()))
+                if info is None:
+                    failed.append({"id": rel, "error": f"Could not read {path.name}."})
+                    continue
+                if not info.has_gps or info.lat is None or info.lon is None:
+                    skipped.append(rel)
+                    continue
+                located.append((rel, float(info.lat), float(info.lon)))
+            lookups = reverse_lookups([(lat, lon) for _, lat, lon in located])
+            places: dict[str, dict] = {}
+            filled = 0
+            missing_names = 0
+            missing_elevation = 0
+            for rel, lat, lon in located:
+                place = lookups[coordinate_key(lat, lon)]
+                payload = _place_payload(place)
+                places[rel] = payload
+                if place.reverse_error:
+                    failed.append({"id": rel, "error": place.reverse_error})
+                    if place.elevation_error or place.altitude is None:
+                        missing_elevation += 1
+                    continue
+                filled += 1
+                if not any(payload[field] for field in ("city", "state", "country", "sublocation")):
+                    missing_names += 1
+                if place.elevation_error or place.altitude is None:
+                    missing_elevation += 1
+            self._json(
+                200,
+                {
+                    "places": places,
+                    "skipped": skipped,
+                    "failed": failed,
+                    "message": _lookup_summary(
+                        filled, skipped, failed, missing_names, missing_elevation
+                    ),
+                },
+            )
+
         def _write(self) -> None:
             body = self._body()
+            items = body.get("items")
+            if items is not None:
+                self._write_items(items)
+                return
             ids = body.get("ids") or []
             if not isinstance(ids, list) or not ids:
                 raise ValueError("Select at least one photo.")
@@ -365,6 +425,84 @@ def _handler(state: State):
                 {
                     "written": written,
                     "skipped": skipped,
+                    "failed": failed,
+                    "warnings": warnings,
+                    "immich": immich_message,
+                    "message": message,
+                },
+            )
+
+        def _write_items(self, items: object) -> None:
+            if not isinstance(items, list) or not items:
+                raise ValueError("Select at least one photo.")
+            written: list[str] = []
+            failed: list[dict] = []
+            unchanged: list[str] = []
+            warnings: list[str] = []
+            resolved: list[tuple[str, Path, GeoUpdate]] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    raise ValueError("A photo update was not an object.")
+                rel = item.get("id")
+                if not isinstance(rel, str) or not rel:
+                    raise ValueError("A photo id was not a string.")
+                resolved.append((rel, state.library.resolve(rel), _update_from_body(item)))
+            fresh = read_many([path for _, path, _ in resolved])
+            written_info: dict[str, tuple[Path, object, GeoUpdate]] = {}
+            for rel, path, update in resolved:
+                info = fresh.get(str(path)) or fresh.get(str(path.resolve()))
+                if info is None:
+                    failed.append(
+                        {
+                            "id": rel,
+                            "error": f"Could not read {path.name}, so it was not written.",
+                        }
+                    )
+                    continue
+                try:
+                    changed, warning = commit(path, update)
+                    if warning:
+                        warnings.append(f"{path.name}: {warning}")
+                    if not changed:
+                        unchanged.append(rel)
+                        continue
+                    written.append(rel)
+                    written_info[rel] = (path, info, update)
+                except (MetadataError, BackupError, OSError, ValueError) as exc:
+                    failed.append({"id": rel, "error": str(exc)})
+            if written:
+                paths = [written_info[rel][0] for rel in written]
+                reread_failed = False
+                try:
+                    infos = read_many(paths)
+                except MetadataError as exc:
+                    infos = {}
+                    reread_failed = True
+                    warnings.append(f"Wrote the files, but could not reread them: {exc}")
+                omitted: list[str] = []
+                for rel in written:
+                    path, info, update = written_info[rel]
+                    reread = infos.get(str(path)) or infos.get(str(path.resolve()))
+                    if reread is None:
+                        reread = apply_written(info, update)
+                        if not reread_failed:
+                            omitted.append(path.name)
+                    state.library.update_info(rel, reread)
+                if omitted:
+                    warnings.append(
+                        "Wrote the files, but could not reread " + ", ".join(omitted) + "."
+                    )
+            immich_message = ""
+            if written:
+                settings = load_settings()
+                immich = refresh_paths([state.library.resolve(rel) for rel in written], settings)
+                immich_message = immich.message
+            message = _summary(written, [], failed, warnings, immich_message)
+            self._json(
+                200,
+                {
+                    "written": written,
+                    "skipped": [],
                     "failed": failed,
                     "warnings": warnings,
                     "immich": immich_message,
@@ -529,6 +667,59 @@ def _public_settings(settings: Settings) -> dict:
         "map_style": normalize_map_style(settings.map_style),
         "immich_configured": settings.immich_configured,
     }
+
+
+def _place_payload(place: Place) -> dict:
+    return {
+        "lat": place.lat,
+        "lon": place.lon,
+        "altitude": place.altitude,
+        "city": place.city,
+        "state": place.state,
+        "country": place.country,
+        "country_code": place.country_code,
+        "sublocation": place.sublocation,
+        "display_name": place.display_name,
+        "reverse_error": place.reverse_error,
+        "elevation_error": place.elevation_error,
+    }
+
+
+def _lookup_summary(
+    filled: int,
+    skipped: list[str],
+    failed: list[dict],
+    missing_names: int,
+    missing_elevation: int,
+) -> str:
+    parts: list[str] = []
+    if filled:
+        noun = "photo" if filled == 1 else "photos"
+        if missing_names and missing_elevation:
+            parts.append(
+                f"Looked up {filled} {noun}. Place names were not found on {missing_names}. Elevation was not found on {missing_elevation}."
+            )
+        elif missing_names:
+            parts.append(
+                f"Place names were not found on {missing_names} of {filled} {noun}. Elevation was filled. Apply writes them."
+            )
+        elif missing_elevation:
+            parts.append(
+                f"Place fields filled on {filled} {noun}. Elevation was not found on {missing_elevation}. Apply writes them."
+            )
+        else:
+            parts.append(f"Place fields and elevation filled on {filled} {noun}. Apply writes them.")
+    elif not failed and not skipped:
+        parts.append("Nothing to look up.")
+    elif not filled and not failed:
+        parts.append("No selected photo has coordinates.")
+    if skipped:
+        parts.append(
+            f"Skipped {len(skipped)} {'photo' if len(skipped) == 1 else 'photos'} with no coordinates."
+        )
+    if failed:
+        parts.append(f"{len(failed)} failed: {failed[0]['error']}")
+    return " ".join(parts)
 
 
 def _update_from_body(body: dict) -> GeoUpdate:

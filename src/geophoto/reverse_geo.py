@@ -4,7 +4,7 @@ Nominatim fills city, state, country, and sublocation. When Nominatim has no
 city, a named feature such as the place name or aeroway fills City. When
 country or country code is missing, a second country lookup fills those two
 fields. Open-Meteo fills elevation in meters. Either lookup can fail without
-discarding the coordinates.
+discarding the coordinates. A mixed selection looks up each distinct pin once.
 """
 
 from __future__ import annotations
@@ -46,6 +46,21 @@ def reverse_place(lat: float, lon: float) -> Place:
     place.sublocation = filled.sublocation
     place.display_name = filled.display_name
     return place
+
+
+def coordinate_key(lat: float, lon: float) -> tuple[float, float]:
+    """Group coordinates that are the same pin, within about 10 cm."""
+    return (round(float(lat), 6), round(float(lon), 6))
+
+
+def reverse_lookups(points: list[tuple[float, float]]) -> dict[tuple[float, float], Place]:
+    """Look up each distinct coordinate once. Shared pins reuse one result."""
+    found: dict[tuple[float, float], Place] = {}
+    for lat, lon in points:
+        key = coordinate_key(lat, lon)
+        if key not in found:
+            found[key] = reverse_lookup(lat, lon)
+    return found
 
 
 def reverse_lookup(lat: float, lon: float) -> Place:

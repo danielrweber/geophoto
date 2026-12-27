@@ -366,6 +366,123 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(confirm["need_confirm"])
         self.assertAlmostEqual(read_info(tagged).lat, 13.794185, places=5)
 
+    def test_reverse_selection_looks_up_mixed_coordinates_without_writing(self):
+        from geophoto.metadata import GeoUpdate, write_geo
+        from geophoto.reverse_geo import Place
+
+        folder = Path(self.tmp.name) / "mixed"
+        folder.mkdir()
+        denver = folder / "denver.jpg"
+        denver_copy = folder / "denver-copy.jpg"
+        phoenix = folder / "phoenix.jpg"
+        plain = folder / "plain.jpg"
+        for path, color in (
+            (denver, (10, 20, 30)),
+            (denver_copy, (11, 21, 31)),
+            (phoenix, (30, 20, 10)),
+            (plain, (4, 5, 6)),
+        ):
+            Image.new("RGB", (20, 14), color).save(path, "JPEG", quality=85)
+        write_geo(denver, GeoUpdate(lat=39.7392, lon=-104.9903, city="Old Denver"))
+        write_geo(denver_copy, GeoUpdate(lat=39.7392, lon=-104.9903, city="Old Copy"))
+        write_geo(phoenix, GeoUpdate(lat=-77.956086, lon=166.757097, city="Old Phoenix"))
+        before = {path.name: path.read_bytes() for path in (denver, denver_copy, phoenix, plain)}
+        self.request("/api/open", {"path": str(folder)})
+        self._wait_until_idle()
+
+        def fake_lookup(lat, lon):
+            if abs(lat - 39.7392) < 1e-4:
+                return Place(
+                    lat=lat,
+                    lon=lon,
+                    altitude=1609.0,
+                    city="Denver",
+                    state="Colorado",
+                    country="United States",
+                    country_code="US",
+                    sublocation="Civic Center",
+                )
+            return Place(
+                lat=lat,
+                lon=lon,
+                altitude=9.0,
+                city="Phoenix Airfield",
+                state="",
+                country="Antarctica",
+                country_code="AQ",
+                sublocation="",
+            )
+
+        with mock.patch("geophoto.reverse_geo.reverse_lookup", side_effect=fake_lookup) as lookup_one:
+            status, payload = self.request(
+                "/api/reverse-selection",
+                {"ids": ["denver.jpg", "denver-copy.jpg", "phoenix.jpg", "plain.jpg"]},
+            )
+        self.assertEqual(status, 200, payload)
+        self.assertEqual(lookup_one.call_count, 2)
+        self.assertEqual(payload["skipped"], ["plain.jpg"])
+        self.assertEqual(payload["places"]["denver.jpg"]["city"], "Denver")
+        self.assertEqual(payload["places"]["denver-copy.jpg"]["city"], "Denver")
+        self.assertEqual(payload["places"]["denver.jpg"]["state"], "Colorado")
+        self.assertEqual(payload["places"]["denver.jpg"]["country_code"], "US")
+        self.assertEqual(payload["places"]["denver.jpg"]["sublocation"], "Civic Center")
+        self.assertEqual(payload["places"]["denver.jpg"]["altitude"], 1609.0)
+        self.assertEqual(payload["places"]["phoenix.jpg"]["city"], "Phoenix Airfield")
+        self.assertEqual(payload["places"]["phoenix.jpg"]["country"], "Antarctica")
+        self.assertEqual(payload["places"]["phoenix.jpg"]["country_code"], "AQ")
+        self.assertEqual(payload["places"]["phoenix.jpg"]["altitude"], 9.0)
+        self.assertNotIn("plain.jpg", payload["places"])
+        self.assertIn("Skipped 1 photo with no coordinates.", payload["message"])
+        self.assertIn("Apply writes them.", payload["message"])
+        for path in (denver, denver_copy, phoenix, plain):
+            self.assertEqual(path.read_bytes(), before[path.name])
+        self.assertEqual(read_info(denver).city, "Old Denver")
+        self.assertEqual(read_info(phoenix).city, "Old Phoenix")
+        self.assertFalse(read_info(plain).has_gps)
+
+        status, wrote = self.request(
+            "/api/write",
+            {
+                "items": [
+                    {
+                        "id": "denver.jpg",
+                        "altitude": 1609,
+                        "city": "Denver",
+                        "state": "Colorado",
+                        "country": "United States",
+                        "country_code": "US",
+                        "sublocation": "Civic Center",
+                    },
+                    {
+                        "id": "phoenix.jpg",
+                        "altitude": 9,
+                        "city": "Phoenix Airfield",
+                        "state": "",
+                        "country": "Antarctica",
+                        "country_code": "AQ",
+                        "sublocation": "",
+                    },
+                ]
+            },
+        )
+        self.assertEqual(status, 200, wrote)
+        self.assertEqual(sorted(wrote["written"]), ["denver.jpg", "phoenix.jpg"])
+        denver_info = read_info(denver)
+        phoenix_info = read_info(phoenix)
+        self.assertAlmostEqual(denver_info.lat, 39.7392, places=5)
+        self.assertAlmostEqual(phoenix_info.lat, -77.956086, places=5)
+        self.assertEqual(denver_info.city, "Denver")
+        self.assertEqual(denver_info.state, "Colorado")
+        self.assertEqual(denver_info.country_code, "US")
+        self.assertEqual(denver_info.sublocation, "Civic Center")
+        self.assertAlmostEqual(denver_info.altitude, 1609, places=1)
+        self.assertEqual(phoenix_info.city, "Phoenix Airfield")
+        self.assertEqual(phoenix_info.country, "Antarctica")
+        self.assertEqual(phoenix_info.country_code, "AQ")
+        self.assertAlmostEqual(phoenix_info.altitude, 9, places=1)
+        self.assertEqual(read_info(denver_copy).city, "Old Copy")
+        self.assertFalse(read_info(plain).has_gps)
+
     def test_placeholder_thumbnails_are_not_browser_cached(self):
         folder = Path(self.tmp.name) / "broken"
         folder.mkdir()
