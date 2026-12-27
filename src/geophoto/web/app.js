@@ -135,6 +135,7 @@ for (const id of PANEL_FIELDS) {
     if (id === "coordinates") {
       lookupGeneration += 1;
       pendingPlaces.clear();
+      clearLookupProgress();
     }
     if (id === "heading") renderHeading();
   });
@@ -537,6 +538,19 @@ function selectedIds() {
     if (photos.has(id) && !ids.includes(id)) ids.push(id);
   }
   return ids;
+}
+
+function selectionKey() {
+  return [...selected].sort().join("\n");
+}
+
+function lookupStillCurrent(generation, folder, selection) {
+  return generation === lookupGeneration && folder === openFolder && selection === selectionKey();
+}
+
+function clearLookupProgress() {
+  const box = document.getElementById("status");
+  if (box.textContent === "Looking up each photo…") setStatus("");
 }
 
 function applyPendingSelect() {
@@ -1105,15 +1119,12 @@ async function fillMixedSelection() {
   }
   const generation = ++lookupGeneration;
   const folder = openFolder;
-  const selection = ids.join("\n");
+  const selection = selectionKey();
   setStatus("Looking up each photo…");
   try {
     const { data } = await api("/api/reverse-selection", { ids });
-    if (
-      generation !== lookupGeneration
-      || folder !== openFolder
-      || selection !== selectedIds().join("\n")
-    ) {
+    if (!lookupStillCurrent(generation, folder, selection)) {
+      if (generation === lookupGeneration) clearLookupProgress();
       return;
     }
     pendingPlaces.clear();
@@ -1127,7 +1138,10 @@ async function fillMixedSelection() {
     fillPanel(true);
     setStatus(data.message || "Place lookup finished. Apply writes them.");
   } catch (error) {
-    if (generation !== lookupGeneration || folder !== openFolder) return;
+    if (!lookupStillCurrent(generation, folder, selection)) {
+      if (generation === lookupGeneration) clearLookupProgress();
+      return;
+    }
     setStatus(error.message);
   }
 }
