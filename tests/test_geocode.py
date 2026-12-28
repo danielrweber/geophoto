@@ -911,6 +911,114 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(place.city, "Near Peninsula")
         self.assertEqual(place.country_code, "US")
 
+    def test_coast_fill_at_a_corner_does_not_depend_on_way_order(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url and "-0.012" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {"region": "Alaska", "country": "United States", "country_code": "US"}
+            if "wikidata.org" in url:
+                return {"search": []}
+            raise AssertionError(url)
+
+        south = {
+            "type": "way",
+            "geometry": [
+                {"lat": -0.005, "lon": 0.0},
+                {"lat": 0.0, "lon": 0.01},
+            ],
+        }
+        north = {
+            "type": "way",
+            "geometry": [
+                {"lat": 0.0, "lon": 0.01},
+                {"lat": 0.005, "lon": 0.0},
+            ],
+        }
+
+        def lookup(ways):
+            def fake_overpass(query):
+                if "coastline" in query:
+                    return {"elements": ways}
+                return {
+                    "elements": [
+                        {
+                            "type": "node",
+                            "lat": 0.0,
+                            "lon": 0.01,
+                            "tags": {"name": "Corner Cape", "natural": "cape"},
+                        }
+                    ]
+                }
+
+            with mock.patch(
+                "geophoto.reverse_geo.nominatim_get",
+                side_effect=GeocodeError("The geocoder returned HTTP 629."),
+            ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+                "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+            ):
+                return reverse_lookup(-0.012, 0.016)
+
+        for ways in ([north, south], [south, north]):
+            place = lookup(ways)
+            self.assertEqual(place.city, "Corner Cape")
+            self.assertEqual(place.country_code, "US")
+            self.assertEqual(place.altitude, 0.0)
+
+    def test_closer_island_node_beats_a_farther_cape(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url and "56.884767" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {"region": "Alaska", "country": "United States", "country_code": "US"}
+            if "wikidata.org" in url:
+                return {"search": []}
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9981700, "lon": -135.8584300},
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "node",
+                        "lat": 56.9980,
+                        "lon": -135.8560,
+                        "tags": {"name": "Near Island", "place": "island"},
+                    },
+                    {
+                        "type": "node",
+                        "lat": 57.05,
+                        "lon": -135.70,
+                        "tags": {"name": "Far Cape", "natural": "cape"},
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(56.884767, -136.480644)
+        self.assertEqual(place.city, "Near Island")
+        self.assertEqual(place.country_code, "US")
+
     def test_water_side_unwraps_the_dateline(self):
         from geophoto.reverse_geo import _on_water_side
 

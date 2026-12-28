@@ -233,11 +233,12 @@ def _is_open_water(data: dict, address: dict) -> bool:
 
 def _offshore_landfall(lat: float, lon: float, open_water: bool) -> tuple[float, float] | None:
     """Landfall for a coast search. Inland pins return None."""
-    segment = _nearest_coastline_segment(lat, lon)
-    if segment is None:
+    hit = _nearest_coastline_hit(lat, lon)
+    if hit is None:
         return None
-    if open_water or _on_water_side(lat, lon, segment[3], segment[4], segment[5], segment[6]):
-        return segment[1], segment[2]
+    land_lat, land_lon, on_water = hit
+    if open_water or on_water:
+        return land_lat, land_lon
     return None
 
 
@@ -282,10 +283,8 @@ def _nearest_coast(lat: float, lon: float, landfall: tuple[float, float]) -> Pla
     )
 
 
-def _nearest_coastline_segment(
-    lat: float, lon: float
-) -> tuple[float, float, float, float, float, float, float] | None:
-    """Nearest coastline point, plus the segment that point lies on."""
+def _nearest_coastline_hit(lat: float, lon: float) -> tuple[float, float, bool] | None:
+    """Nearest coastline point, and whether the pin is on the water side."""
     for radius in COAST_RADII_M:
         query = (
             f"[out:json][timeout:40];"
@@ -297,16 +296,56 @@ def _nearest_coastline_segment(
         except GeocodeError:
             continue
         best = None
+        geometries = []
         for element in data.get("elements") or []:
             geometry = element.get("geometry") or []
+            geometries.append(geometry)
             found = _closest_on_geometry(lat, lon, geometry)
             if found is None:
                 continue
             if best is None or found[0] < best[0]:
                 best = found
         if best is not None:
-            return best
+            return best[1], best[2], _coast_water_side(lat, lon, best, geometries)
     return None
+
+
+def _coast_water_side(
+    lat: float,
+    lon: float,
+    best: tuple[float, float, float, float, float, float, float],
+    geometries: list,
+) -> bool:
+    """At a corner, one incident edge can face land while the pin is still offshore."""
+    incident = []
+    for geometry in geometries:
+        points = _geometry_points(geometry)
+        for start, end in zip(points, points[1:]):
+            if start == end:
+                continue
+            if _same_coast_point(best[1], best[2], start[0], start[1]) or _same_coast_point(
+                best[1], best[2], end[0], end[1]
+            ):
+                incident.append((start, end))
+    if not incident:
+        return _on_water_side(lat, lon, best[3], best[4], best[5], best[6])
+    return any(
+        _on_water_side(lat, lon, start[0], start[1], end[0], end[1]) for start, end in incident
+    )
+
+
+def _geometry_points(geometry: list) -> list[tuple[float, float]]:
+    points = []
+    for point in geometry:
+        try:
+            points.append((float(point["lat"]), float(point["lon"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return points
+
+
+def _same_coast_point(lat1: float, lon1: float, lat2: float, lon2: float) -> bool:
+    return abs(lat1 - lat2) <= 1e-7 and abs(_unwrap_lon(lon1, lon2) - lon2) <= 1e-7
 
 
 def _nearest_coast_feature(lat: float, lon: float) -> tuple[str, float, float, str] | None:
@@ -329,11 +368,12 @@ def _nearest_coast_feature(lat: float, lon: float) -> tuple[str, float, float, s
             continue
         feature_lat, feature_lon = point
         distance = haversine_m(lat, lon, feature_lat, feature_lon)
-        # An island boundary lies on the landfall, so its distance is zero.
-        # A cape, beach, or settlement near that landfall is the coast name.
-        area = 1 if str(tags.get("place") or "").strip().lower() in {"island", "islet"} else 0
+        # An island outline through the landfall has distance 0 and would hide
+        # a cape on that same shore. An island node keeps its distance.
+        place = str(tags.get("place") or "").strip().lower()
+        boundary_island = place in {"island", "islet"} and distance <= 5.0
         candidate = (
-            area,
+            1 if boundary_island else 0,
             distance,
             name,
             feature_lat,
