@@ -404,8 +404,8 @@ class LookupTests(unittest.TestCase):
                         {
                             "type": "way",
                             "geometry": [
-                                {"lat": 56.9977257, "lon": -135.8585003},
                                 {"lat": 56.9981700, "lon": -135.8584300},
+                                {"lat": 56.9977257, "lon": -135.8585003},
                             ],
                         }
                     ]
@@ -551,8 +551,8 @@ class LookupTests(unittest.TestCase):
                         {
                             "type": "way",
                             "geometry": [
-                                {"lat": 56.9977257, "lon": -135.8585003},
                                 {"lat": 56.9981700, "lon": -135.8584300},
+                                {"lat": 56.9977257, "lon": -135.8585003},
                             ],
                         }
                     ]
@@ -591,6 +591,156 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(city.city, "Denver")
         self.assertEqual(city.state, "Colorado")
         self.assertEqual(city.altitude, 1609.0)
+
+    def test_overpass_remark_tries_the_next_server(self):
+        from geophoto.reverse_geo import _overpass
+
+        class Response:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def read(self):
+                return json.dumps(self.payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        calls = []
+
+        def fake_open(request, timeout=None):
+            calls.append(request.full_url)
+            if len(calls) == 1:
+                return Response(
+                    {
+                        "remark": "runtime error: Query timed out",
+                        "elements": [],
+                    }
+                )
+            return Response({"elements": [{"type": "node", "lat": 1, "lon": 2}]})
+
+        with mock.patch("geophoto.reverse_geo.urllib.request.urlopen", side_effect=fake_open):
+            data = _overpass("[out:json];node(1);out;")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(data["elements"][0]["lat"], 1)
+
+    def test_inland_pin_without_a_place_does_not_take_a_distant_coast(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [1600.0]}
+            if "geocoding.sh" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 39.70, "lon": -105.10},
+                                {"lat": 39.70, "lon": -104.90},
+                            ],
+                        }
+                    ]
+                }
+            raise AssertionError("named coast search ran for an inland pin")
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(39.80, -105.00)
+        self.assertEqual(place.city, "")
+        self.assertEqual(place.reverse_error, "The geocoder returned HTTP 629.")
+        self.assertEqual(place.altitude, 1600.0)
+
+    def test_lake_pin_keeps_its_city(self):
+        payload = {
+            "type": "lake",
+            "category": "natural",
+            "name": "Lake Example",
+            "display_name": "Lake Example, Denver",
+            "address": {
+                "city": "Denver",
+                "state": "Colorado",
+                "country": "United States",
+                "country_code": "us",
+                "suburb": "Civic Center",
+            },
+        }
+
+        def unexpected_coast(query):
+            raise AssertionError("coast search ran for a lake pin that already has a city")
+
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=unexpected_coast
+        ):
+            place = reverse_place(39.7392, -104.9903)
+        self.assertEqual(place.city, "Denver")
+        self.assertEqual(place.state, "Colorado")
+        self.assertEqual(place.sublocation, "Civic Center")
+        self.assertEqual(place.country_code, "US")
+
+    def test_coast_name_can_come_from_a_mapped_way(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url and "56.884767" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {"region": "Alaska", "country": "United States", "country_code": "US"}
+            if "wikidata.org" in url:
+                return {"search": []}
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9981700, "lon": -135.8584300},
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "node",
+                        "lat": 57.05,
+                        "lon": -135.70,
+                        "tags": {"name": "Far Cape", "natural": "cape"},
+                    },
+                    {
+                        "type": "way",
+                        "tags": {"name": "Near Beach", "natural": "beach"},
+                        "geometry": [
+                            {"lat": 56.9980, "lon": -135.8584},
+                            {"lat": 56.9978, "lon": -135.8585},
+                        ],
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(56.884767, -136.480644)
+        self.assertEqual(place.city, "Near Beach")
+        self.assertEqual(place.state, "Alaska")
+        self.assertEqual(place.country_code, "US")
 
     def test_google_without_a_key_is_an_error(self):
         with mock.patch.dict("os.environ", {"GOOGLE_MAPS_API_KEY": ""}, clear=False):

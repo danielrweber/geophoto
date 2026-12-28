@@ -3,9 +3,10 @@
 Nominatim fills city, state, country, and sublocation. When Nominatim has no
 city, a named feature such as the place name or aeroway fills City. When
 country or country code is missing, a second country lookup fills those two
-fields. When that nearby lookup finds no place, including when the geocoder
-returns an HTTP error, a farther search fills the nearest coast. A closer
-place, including a city, still wins. Open-Meteo fills elevation in meters.
+fields. When that nearby lookup finds no place and the pin is offshore,
+including when the geocoder returns an HTTP error, a farther search fills the
+nearest coast. A closer place, including a city, still wins. Open-Meteo fills
+elevation in meters.
 Either lookup can fail without discarding the coordinates. A mixed selection
 looks up each distinct pin once.
 """
@@ -29,7 +30,7 @@ OVERPASS_URLS = (
     "https://overpass.private.coffee/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
 )
-WATER_TYPES = {"sea", "ocean", "bay", "strait", "water", "fjord", "river", "lake"}
+OPEN_WATER_TYPES = {"sea", "ocean", "bay", "strait", "fjord"}
 
 
 @dataclass
@@ -112,14 +113,15 @@ def _lookup_place(lat: float, lon: float) -> Place:
         place, water = _reverse_nominatim(lat, lon)
     except GeocodeError as exc:
         nominatim_error = str(exc)
-    if place is not None and place.city and not water:
+    if place is not None and place.city:
         return place
     nearby = _nearby_place(lat, lon)
     if nearby is not None and nearby.city:
         return nearby
-    coast = _nearest_coast(lat, lon)
-    if coast is not None and coast.city:
-        return coast
+    if _pin_offshore(lat, lon, water):
+        coast = _nearest_coast(lat, lon)
+        if coast is not None and coast.city:
+            return coast
     if place is not None:
         return place
     if nearby is not None:
@@ -167,8 +169,9 @@ def _reverse_nominatim(lat: float, lon: float) -> tuple[Place, bool]:
         city = _named_feature(data, address)
     if city and sublocation == city:
         sublocation = ""
-    water = _is_water(data, address)
-    if water:
+    settlement = _first(address, "city", "town", "village", "municipality", "hamlet")
+    water = _is_open_water(data, address)
+    if water and not settlement:
         city = ""
         sublocation = ""
     if not country or not code:
@@ -212,18 +215,29 @@ def _named_feature(data: dict, address: dict) -> str:
     )
 
 
-def _is_water(data: dict, address: dict) -> bool:
+def _is_open_water(data: dict, address: dict) -> bool:
+    """Sea, ocean, and similar open water. Lakes and rivers are not offshore."""
     kind = str(data.get("type") or "").strip().lower()
     category = str(data.get("category") or data.get("class") or "").strip().lower()
-    if kind in WATER_TYPES:
+    if kind in OPEN_WATER_TYPES:
         return True
-    if category == "natural" and kind in {"water", "bay", "strait", "coastline"}:
+    if category == "natural" and kind in {"bay", "strait"}:
         return True
     if _first(address, "sea", "ocean") and not _first(
         address, "city", "town", "village", "hamlet", "municipality"
     ):
         return True
     return False
+
+
+def _pin_offshore(lat: float, lon: float, open_water: bool) -> bool:
+    """Coast search is only for a pin on the water side of the nearest coastline."""
+    if open_water:
+        return True
+    segment = _nearest_coastline_segment(lat, lon)
+    if segment is None:
+        return False
+    return _on_water_side(lat, lon, segment[3], segment[4], segment[5], segment[6])
 
 
 def _nearby_place(lat: float, lon: float) -> Place | None:
@@ -271,6 +285,16 @@ def _nearest_coast(lat: float, lon: float) -> Place | None:
 
 
 def _nearest_coastline(lat: float, lon: float) -> tuple[float, float] | None:
+    segment = _nearest_coastline_segment(lat, lon)
+    if segment is None:
+        return None
+    return segment[1], segment[2]
+
+
+def _nearest_coastline_segment(
+    lat: float, lon: float
+) -> tuple[float, float, float, float, float, float, float] | None:
+    """Nearest coastline point, plus the segment that point lies on."""
     for radius in COAST_RADII_M:
         query = (
             f"[out:json][timeout:40];"
@@ -290,16 +314,16 @@ def _nearest_coastline(lat: float, lon: float) -> tuple[float, float] | None:
             if best is None or found[0] < best[0]:
                 best = found
         if best is not None:
-            return best[1], best[2]
+            return best
     return None
 
 
 def _nearest_coast_feature(lat: float, lon: float) -> tuple[str, float, float, str] | None:
     query = (
         f"[out:json][timeout:25];("
-        f'node(around:{COAST_NAME_RADIUS_M},{lat:.7f},{lon:.7f})["name"]["natural"~"^(cape|beach|cliff|peninsula|isthmus)$"];'
-        f'node(around:{COAST_NAME_RADIUS_M},{lat:.7f},{lon:.7f})["name"]["place"~"^(city|town|village|hamlet|locality|island|islet|isolated_dwelling)$"];'
-        f");out body;"
+        f'nwr(around:{COAST_NAME_RADIUS_M},{lat:.7f},{lon:.7f})["name"]["natural"~"^(cape|beach|cliff|peninsula|isthmus)$"];'
+        f'nwr(around:{COAST_NAME_RADIUS_M},{lat:.7f},{lon:.7f})["name"]["place"~"^(city|town|village|hamlet|locality|island|islet|isolated_dwelling)$"];'
+        f");out geom;"
     )
     try:
         data = _overpass(query)
@@ -309,16 +333,36 @@ def _nearest_coast_feature(lat: float, lon: float) -> tuple[str, float, float, s
     for element in data.get("elements") or []:
         tags = element.get("tags") or {}
         name = str(tags.get("name") or "").strip()
-        if not name or "lat" not in element or "lon" not in element:
+        point = _feature_point(lat, lon, element)
+        if not name or point is None:
             continue
-        feature_lat = float(element["lat"])
-        feature_lon = float(element["lon"])
+        feature_lat, feature_lon = point
         distance = haversine_m(lat, lon, feature_lat, feature_lon)
         if best is None or distance < best[0]:
             best = (distance, name, feature_lat, feature_lon, str(tags.get("wikidata") or "").strip())
     if best is None:
         return None
     return best[1], best[2], best[3], best[4]
+
+
+def _feature_point(lat: float, lon: float, element: dict) -> tuple[float, float] | None:
+    geometry = element.get("geometry") or []
+    if geometry:
+        found = _closest_on_geometry(lat, lon, geometry)
+        if found is not None:
+            return found[1], found[2]
+    if "lat" in element and "lon" in element:
+        try:
+            return float(element["lat"]), float(element["lon"])
+        except (TypeError, ValueError):
+            return None
+    center = element.get("center") or {}
+    if "lat" in center and "lon" in center:
+        try:
+            return float(center["lat"]), float(center["lon"])
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def _coast_name(name: str, wikidata_id: str, lat: float, lon: float) -> str:
@@ -447,13 +491,20 @@ def _overpass(query: str) -> dict:
         except (UnicodeDecodeError, ValueError):
             last_error = "The coast lookup returned something that was not JSON."
             continue
-        if isinstance(data, dict):
-            return data
-        last_error = "The coast lookup returned an unexpected response."
+        if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
+            last_error = "The coast lookup returned an unexpected response."
+            continue
+        remark = str(data.get("remark") or "").strip()
+        if remark and not data["elements"]:
+            last_error = remark
+            continue
+        return data
     raise GeocodeError(last_error)
 
 
-def _closest_on_geometry(lat: float, lon: float, geometry: list) -> tuple[float, float, float] | None:
+def _closest_on_geometry(
+    lat: float, lon: float, geometry: list
+) -> tuple[float, float, float, float, float, float, float] | None:
     best = None
     previous = None
     for point in geometry:
@@ -465,16 +516,41 @@ def _closest_on_geometry(lat: float, lon: float, geometry: list) -> tuple[float,
             continue
         if previous is None:
             distance = haversine_m(lat, lon, point_lat, point_lon)
-            candidate = (distance, point_lat, point_lon)
+            candidate = (distance, point_lat, point_lon, point_lat, point_lon, point_lat, point_lon)
         else:
             close_lat, close_lon = _closest_on_segment(
                 lat, lon, previous[0], previous[1], point_lat, point_lon
             )
-            candidate = (haversine_m(lat, lon, close_lat, close_lon), close_lat, close_lon)
+            candidate = (
+                haversine_m(lat, lon, close_lat, close_lon),
+                close_lat,
+                close_lon,
+                previous[0],
+                previous[1],
+                point_lat,
+                point_lon,
+            )
         if best is None or candidate[0] < best[0]:
             best = candidate
         previous = (point_lat, point_lon)
     return best
+
+
+def _on_water_side(
+    lat: float, lon: float, lat1: float, lon1: float, lat2: float, lon2: float
+) -> bool:
+    """OSM coastlines keep land on the left and water on the right."""
+    mean_lat = math.radians((lat1 + lat2) / 2.0)
+    scale = math.cos(mean_lat) * 6_371_000.0
+
+    def xy(point_lat: float, point_lon: float) -> tuple[float, float]:
+        return (math.radians(point_lon) * scale, math.radians(point_lat) * 6_371_000.0)
+
+    px, py = xy(lat, lon)
+    ax, ay = xy(lat1, lon1)
+    bx, by = xy(lat2, lon2)
+    cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+    return cross < 0
 
 
 def _closest_on_segment(
