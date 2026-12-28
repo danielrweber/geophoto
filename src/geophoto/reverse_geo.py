@@ -8,17 +8,21 @@ including when the geocoder returns an HTTP error, a farther search fills the
 nearest coast. A closer place, including a city, still wins. Open-Meteo fills
 elevation in meters.
 Either lookup can fail without discarding the coordinates. A mixed selection
-looks up each distinct pin once.
+looks up each distinct pin once. Distinct pins can run together, except
+Nominatim stays at one request per second. Elevation for several pins is one
+Open-Meteo request. A looked-up coordinate is reused for the rest of the
+process.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import threading
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from geophoto.geocode import USER_AGENT, GeocodeError, fetch_json, haversine_m, nominatim_get
 
@@ -31,6 +35,26 @@ OVERPASS_URLS = (
     "https://overpass.kumi.systems/api/interpreter",
 )
 OPEN_WATER_TYPES = {"sea", "ocean", "bay", "strait", "fjord"}
+# Distinct pins may overlap, but each of these services still sees one request
+# at a time so a mixed Fill does not raise the load on that server.
+_LOOKUP_WORKERS = 8
+
+_cache_lock = threading.Lock()
+_lookup_cache: dict[tuple[float, float], Place] = {}
+_inflight: dict[tuple[float, float], threading.Event] = {}
+
+_lookups_lock = threading.Lock()
+_overpass_lock = threading.Lock()
+_geocoding_sh_lock = threading.Lock()
+_wikidata_lock = threading.Lock()
+_open_meteo_lock = threading.Lock()
+
+_elevation_batch_lock = threading.Lock()
+_elevation_batch_keys: set[tuple[float, float]] | None = None
+_elevation_batch_points: list[tuple[float, float]] | None = None
+_elevation_batch_result: dict[tuple[float, float], tuple[float | None, str | None]] | None = None
+_elevation_batch_ready: threading.Event | None = None
+_elevation_batch_started = False
 
 
 @dataclass
@@ -58,30 +82,132 @@ def coordinate_key(lat: float, lon: float) -> tuple[float, float]:
     return (round(float(lat), 6), round(float(lon), 6))
 
 
+def clear_lookup_cache() -> None:
+    """Drop process-lifetime reverse results. Tests use this between cases."""
+    with _cache_lock:
+        _lookup_cache.clear()
+
+
 def reverse_lookups(points: list[tuple[float, float]]) -> dict[tuple[float, float], Place]:
     """Look up each distinct coordinate once. Shared pins reuse one result.
 
-    One pin that fails does not stop the others.
+    Cached pins are returned without another network call. Remaining pins are
+    looked up together. Elevation for those pins is one Open-Meteo request.
+    Nominatim stays serialized at one request per second. One pin that fails
+    does not stop the others.
     """
-    found: dict[tuple[float, float], Place] = {}
+    distinct: list[tuple[float, float, tuple[float, float]]] = []
+    seen: set[tuple[float, float]] = set()
     for lat, lon in points:
         key = coordinate_key(lat, lon)
-        if key in found:
+        if key in seen:
             continue
+        seen.add(key)
+        distinct.append((lat, lon, key))
+
+    found: dict[tuple[float, float], Place] = {}
+    missing: list[tuple[float, float, tuple[float, float]]] = []
+    for lat, lon, key in distinct:
+        cached = _cached_place(key, lat, lon)
+        if cached is not None:
+            found[key] = cached
+        else:
+            missing.append((lat, lon, key))
+    if not missing:
+        return found
+
+    def lookup_one(
+        item: tuple[float, float, tuple[float, float]],
+    ) -> tuple[tuple[float, float], Place]:
+        lat, lon, key = item
         try:
-            found[key] = reverse_lookup(lat, lon)
+            return key, reverse_lookup(lat, lon)
         except Exception as exc:
             failed = Place(lat=lat, lon=lon)
             failed.reverse_error = str(exc) or "Place lookup failed."
-            found[key] = failed
+            return key, failed
+
+    with _lookups_lock:
+        batched = len(missing) > 1
+        if batched:
+            _begin_elevation_batch([(lat, lon) for lat, lon, _ in missing])
+        try:
+            if len(missing) == 1:
+                key, place = lookup_one(missing[0])
+                found[key] = place
+            else:
+                workers = min(len(missing), _LOOKUP_WORKERS)
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    for key, place in pool.map(lookup_one, missing):
+                        found[key] = place
+        finally:
+            if batched:
+                _end_elevation_batch()
     return found
 
 
 def reverse_lookup(lat: float, lon: float) -> Place:
+    key = coordinate_key(lat, lon)
+    cached = _cached_place(key, lat, lon)
+    if cached is not None:
+        return cached
+    owner, ready = _begin_lookup(key)
+    if not owner:
+        ready.wait()
+        cached = _cached_place(key, lat, lon)
+        if cached is not None:
+            return cached
+        owner, ready = _begin_lookup(key)
+        if not owner:
+            ready.wait()
+            cached = _cached_place(key, lat, lon)
+            if cached is not None:
+                return cached
+    try:
+        place = _reverse_lookup_uncached(lat, lon)
+        _store_place(key, place)
+        return replace(place)
+    finally:
+        if owner:
+            _finish_lookup(key, ready)
+
+
+def _cached_place(key: tuple[float, float], lat: float, lon: float) -> Place | None:
+    with _cache_lock:
+        cached = _lookup_cache.get(key)
+    if cached is None:
+        return None
+    return replace(cached, lat=lat, lon=lon)
+
+
+def _store_place(key: tuple[float, float], place: Place) -> None:
+    with _cache_lock:
+        _lookup_cache[key] = replace(place)
+
+
+def _begin_lookup(key: tuple[float, float]) -> tuple[bool, threading.Event]:
+    with _cache_lock:
+        ready = _inflight.get(key)
+        if ready is not None:
+            return False, ready
+        ready = threading.Event()
+        _inflight[key] = ready
+        return True, ready
+
+
+def _finish_lookup(key: tuple[float, float], ready: threading.Event) -> None:
+    ready.set()
+    with _cache_lock:
+        current = _inflight.get(key)
+        if current is ready:
+            _inflight.pop(key, None)
+
+
+def _reverse_lookup_uncached(lat: float, lon: float) -> Place:
     place = Place(lat=lat, lon=lon)
     with ThreadPoolExecutor(max_workers=2) as pool:
         geo_future = pool.submit(_lookup_place, lat, lon)
-        elevation_future = pool.submit(_elevation, lat, lon)
+        elevation_future = pool.submit(_lookup_elevation, lat, lon)
         try:
             filled = geo_future.result()
         except Exception as exc:
@@ -434,7 +560,7 @@ def _wikidata_label(wikidata_id: str) -> str:
         return ""
     url = f"https://www.wikidata.org/wiki/Special:EntityData/{wikidata_id}.json"
     try:
-        data = fetch_json(url, {"User-Agent": USER_AGENT})
+        data = _wikidata_json(url)
     except GeocodeError:
         return ""
     entity = ((data.get("entities") or {}).get(wikidata_id) or {}) if isinstance(data, dict) else {}
@@ -456,7 +582,7 @@ def _wikidata_alias(name: str, lat: float, lon: float) -> str:
     )
     url = "https://www.wikidata.org/w/api.php?" + query
     try:
-        data = fetch_json(url, {"User-Agent": USER_AGENT})
+        data = _wikidata_json(url)
     except GeocodeError:
         return ""
     hits = data.get("search") if isinstance(data, dict) else None
@@ -482,7 +608,7 @@ def _wikidata_alias(name: str, lat: float, lon: float) -> str:
 def _wikidata_near(wikidata_id: str, lat: float, lon: float) -> bool:
     url = f"https://www.wikidata.org/wiki/Special:EntityData/{wikidata_id}.json"
     try:
-        data = fetch_json(url, {"User-Agent": USER_AGENT})
+        data = _wikidata_json(url)
     except GeocodeError:
         return False
     entity = ((data.get("entities") or {}).get(wikidata_id) or {}) if isinstance(data, dict) else {}
@@ -509,6 +635,11 @@ def _country_lookup(lat: float, lon: float) -> tuple[str, str]:
     return country, code
 
 
+def _wikidata_json(url: str):
+    with _wikidata_lock:
+        return fetch_json(url, {"User-Agent": USER_AGENT})
+
+
 def _geocoding_sh(lat: float, lon: float) -> dict | None:
     url = "https://geocoding.sh/reverse-geocode?" + urllib.parse.urlencode(
         {
@@ -517,7 +648,8 @@ def _geocoding_sh(lat: float, lon: float) -> dict | None:
         }
     )
     try:
-        data = fetch_json(url, {"User-Agent": USER_AGENT})
+        with _geocoding_sh_lock:
+            data = fetch_json(url, {"User-Agent": USER_AGENT})
     except GeocodeError:
         return None
     if not isinstance(data, dict):
@@ -526,6 +658,11 @@ def _geocoding_sh(lat: float, lon: float) -> dict | None:
 
 
 def _overpass(query: str) -> dict:
+    with _overpass_lock:
+        return _overpass_unlocked(query)
+
+
+def _overpass_unlocked(query: str) -> dict:
     payload = urllib.parse.urlencode({"data": query}).encode()
     last_error = "The coast lookup failed."
     for url in OVERPASS_URLS:
@@ -671,18 +808,120 @@ def _wrap_lon(lon: float) -> float:
     return (lon + 180) % 360 - 180
 
 
+def _begin_elevation_batch(points: list[tuple[float, float]]) -> None:
+    global _elevation_batch_keys, _elevation_batch_points, _elevation_batch_result
+    global _elevation_batch_ready, _elevation_batch_started
+    with _elevation_batch_lock:
+        _elevation_batch_points = list(points)
+        _elevation_batch_keys = {coordinate_key(lat, lon) for lat, lon in points}
+        _elevation_batch_result = None
+        _elevation_batch_ready = threading.Event()
+        _elevation_batch_started = False
+
+
+def _end_elevation_batch() -> None:
+    global _elevation_batch_keys, _elevation_batch_points, _elevation_batch_result
+    global _elevation_batch_ready, _elevation_batch_started
+    with _elevation_batch_lock:
+        _elevation_batch_keys = None
+        _elevation_batch_points = None
+        _elevation_batch_result = None
+        _elevation_batch_ready = None
+        _elevation_batch_started = False
+
+
+def _lookup_elevation(lat: float, lon: float) -> float:
+    global _elevation_batch_started, _elevation_batch_result
+    key = coordinate_key(lat, lon)
+    with _elevation_batch_lock:
+        in_batch = _elevation_batch_keys is not None and key in _elevation_batch_keys
+        starter = False
+        ready = None
+        points: list[tuple[float, float]] | None = None
+        if in_batch:
+            starter = not _elevation_batch_started
+            if starter:
+                _elevation_batch_started = True
+            ready = _elevation_batch_ready
+            points = list(_elevation_batch_points or [])
+    if not in_batch:
+        return _elevation(lat, lon)
+    if starter:
+        try:
+            result = _elevations(points or [(lat, lon)])
+        except Exception as exc:
+            error = str(exc) or "Elevation was not found."
+            result = {
+                coordinate_key(point_lat, point_lon): (None, error)
+                for point_lat, point_lon in (points or [(lat, lon)])
+            }
+        with _elevation_batch_lock:
+            _elevation_batch_result = result
+        if ready is not None:
+            ready.set()
+    elif ready is not None:
+        ready.wait()
+    with _elevation_batch_lock:
+        result = _elevation_batch_result or {}
+    altitude, error = result.get(key, (None, "Elevation was not in the Open-Meteo response."))
+    if error or altitude is None:
+        raise GeocodeError(error or "Elevation was not in the Open-Meteo response.")
+    return altitude
+
+
 def _elevation(lat: float, lon: float) -> float:
+    found = _elevations([(lat, lon)])
+    altitude, error = found[coordinate_key(lat, lon)]
+    if error or altitude is None:
+        raise GeocodeError(error or "Elevation was not in the Open-Meteo response.")
+    return altitude
+
+
+def _elevations(
+    points: list[tuple[float, float]],
+) -> dict[tuple[float, float], tuple[float | None, str | None]]:
+    ordered: list[tuple[float, float, tuple[float, float]]] = []
+    seen: set[tuple[float, float]] = set()
+    for lat, lon in points:
+        key = coordinate_key(lat, lon)
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append((lat, lon, key))
+    if not ordered:
+        return {}
     url = "https://api.open-meteo.com/v1/elevation?" + urllib.parse.urlencode(
-        {"latitude": f"{lat:.6f}", "longitude": f"{lon:.6f}"}
+        {
+            "latitude": ",".join(f"{lat:.6f}" for lat, _, _ in ordered),
+            "longitude": ",".join(f"{lon:.6f}" for _, lon, _ in ordered),
+        }
     )
-    data = fetch_json(url, {"User-Agent": USER_AGENT})
-    values = data.get("elevation") if isinstance(data, dict) else None
-    if not isinstance(values, list) or not values or values[0] is None:
-        raise GeocodeError("Elevation was not in the Open-Meteo response.")
+    result: dict[tuple[float, float], tuple[float | None, str | None]] = {}
     try:
-        return float(values[0])
-    except (TypeError, ValueError) as exc:
-        raise GeocodeError("Elevation was not in the Open-Meteo response.") from exc
+        with _open_meteo_lock:
+            data = fetch_json(url, {"User-Agent": USER_AGENT})
+        values = data.get("elevation") if isinstance(data, dict) else None
+        if not isinstance(values, list):
+            raise GeocodeError("Elevation was not in the Open-Meteo response.")
+    except GeocodeError as exc:
+        error = str(exc)
+        for _, _, key in ordered:
+            result[key] = (None, error)
+        return result
+    except Exception as exc:
+        error = str(exc) or "Elevation was not found."
+        for _, _, key in ordered:
+            result[key] = (None, error)
+        return result
+    for index, (_, _, key) in enumerate(ordered):
+        if index >= len(values) or values[index] is None:
+            result[key] = (None, "Elevation was not in the Open-Meteo response.")
+            continue
+        try:
+            result[key] = (float(values[index]), None)
+        except (TypeError, ValueError):
+            result[key] = (None, "Elevation was not in the Open-Meteo response.")
+    return result
 
 
 def _first(address: dict, *keys: str) -> str:
