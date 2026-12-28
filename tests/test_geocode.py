@@ -413,6 +413,19 @@ class LookupTests(unittest.TestCase):
             return {
                 "elements": [
                     {
+                        "type": "relation",
+                        "tags": {"name": "Kruzof Island", "place": "island"},
+                        "members": [
+                            {
+                                "type": "way",
+                                "geometry": [
+                                    {"lat": 56.9981700, "lon": -135.8584300},
+                                    {"lat": 56.9977257, "lon": -135.8585003},
+                                ],
+                            }
+                        ],
+                    },
+                    {
                         "type": "node",
                         "lat": 56.9947222,
                         "lon": -135.8352778,
@@ -741,6 +754,170 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(place.city, "Near Beach")
         self.assertEqual(place.state, "Alaska")
         self.assertEqual(place.country_code, "US")
+
+    def test_coast_fill_when_nearest_point_is_the_way_start(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url and "56.884767" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {"region": "Alaska", "country": "United States", "country_code": "US"}
+            if "wbsearchentities" in url:
+                return {
+                    "search": [
+                        {
+                            "id": "Q41548537",
+                            "label": "Cape Edgecumbe",
+                            "match": {"type": "alias", "text": "Trubitsin Point"},
+                        }
+                    ]
+                }
+            if "wikidata.org" in url:
+                return {
+                    "entities": {
+                        "Q41548537": {
+                            "labels": {"en": {"value": "Cape Edgecumbe"}},
+                            "claims": {
+                                "P625": [
+                                    {
+                                        "mainsnak": {
+                                            "datavalue": {
+                                                "value": {
+                                                    "latitude": 57.0027778,
+                                                    "longitude": -135.8341667,
+                                                }
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                }
+            raise AssertionError(url)
+
+        coastline_calls = []
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                coastline_calls.append(query)
+                if len(coastline_calls) > 1:
+                    raise GeocodeError("The coast lookup failed.")
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                                {"lat": 56.9972814, "lon": -135.8585703},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "relation",
+                        "tags": {"name": "Kruzof Island", "place": "island"},
+                        "members": [
+                            {
+                                "type": "way",
+                                "geometry": [
+                                    {"lat": 56.9977257, "lon": -135.8585003},
+                                    {"lat": 56.9972814, "lon": -135.8585703},
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "type": "node",
+                        "lat": 56.9947222,
+                        "lon": -135.8352778,
+                        "tags": {"name": "Trubitsin Point", "natural": "cape"},
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(56.884767, -136.480644)
+        self.assertEqual(len(coastline_calls), 1)
+        self.assertEqual(place.city, "Cape Edgecumbe")
+        self.assertEqual(place.state, "Alaska")
+        self.assertEqual(place.country_code, "US")
+        self.assertEqual(place.altitude, 0.0)
+
+    def test_coast_name_can_come_from_a_relation(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url and "56.884767" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {"region": "Alaska", "country": "United States", "country_code": "US"}
+            if "wikidata.org" in url:
+                return {"search": []}
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9981700, "lon": -135.8584300},
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "node",
+                        "lat": 57.05,
+                        "lon": -135.70,
+                        "tags": {"name": "Far Cape", "natural": "cape"},
+                    },
+                    {
+                        "type": "relation",
+                        "tags": {"name": "Near Peninsula", "natural": "peninsula"},
+                        "members": [
+                            {
+                                "type": "way",
+                                "geometry": [
+                                    {"lat": 56.9980, "lon": -135.8584},
+                                    {"lat": 56.9978, "lon": -135.8585},
+                                ],
+                            }
+                        ],
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(56.884767, -136.480644)
+        self.assertEqual(place.city, "Near Peninsula")
+        self.assertEqual(place.country_code, "US")
+
+    def test_water_side_unwraps_the_dateline(self):
+        from geophoto.reverse_geo import _on_water_side
+
+        # Coast runs north along 180. Land is west, water is east.
+        self.assertFalse(_on_water_side(0.0, 179.9, -0.1, 179.95, 0.1, 179.95))
+        self.assertTrue(_on_water_side(0.0, -179.9, -0.1, 179.95, 0.1, 179.95))
+        self.assertTrue(_on_water_side(0.0, -179.8, -0.1, 179.95, 0.1, -179.95))
 
     def test_google_without_a_key_is_an_error(self):
         with mock.patch.dict("os.environ", {"GOOGLE_MAPS_API_KEY": ""}, clear=False):
