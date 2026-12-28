@@ -3,17 +3,33 @@
 Nominatim fills city, state, country, and sublocation. When Nominatim has no
 city, a named feature such as the place name or aeroway fills City. When
 country or country code is missing, a second country lookup fills those two
-fields. Open-Meteo fills elevation in meters. Either lookup can fail without
-discarding the coordinates. A mixed selection looks up each distinct pin once.
+fields. When that nearby lookup finds no place, including when the geocoder
+returns an HTTP error, a farther search fills the nearest coast. A closer
+place, including a city, still wins. Open-Meteo fills elevation in meters.
+Either lookup can fail without discarding the coordinates. A mixed selection
+looks up each distinct pin once.
 """
 
 from __future__ import annotations
 
+import json
+import math
 import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from geophoto.geocode import USER_AGENT, GeocodeError, fetch_json, nominatim_get
+from geophoto.geocode import USER_AGENT, GeocodeError, fetch_json, haversine_m, nominatim_get
+
+# geocoding.sh stops at 30 km. The coast search looks past that.
+COAST_RADII_M = (50_000, 120_000)
+COAST_NAME_RADIUS_M = 15_000
+OVERPASS_URLS = (
+    "https://overpass.openstreetmap.fr/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+)
+WATER_TYPES = {"sea", "ocean", "bay", "strait", "water", "fjord", "river", "lake"}
 
 
 @dataclass
@@ -33,19 +49,7 @@ class Place:
 
 def reverse_place(lat: float, lon: float) -> Place:
     """Look up city, state, country, country code, and sublocation. Elevation is left alone."""
-    place = Place(lat=lat, lon=lon)
-    try:
-        filled = _reverse_nominatim(lat, lon)
-    except GeocodeError as exc:
-        place.reverse_error = str(exc)
-        return place
-    place.city = filled.city
-    place.state = filled.state
-    place.country = filled.country
-    place.country_code = filled.country_code
-    place.sublocation = filled.sublocation
-    place.display_name = filled.display_name
-    return place
+    return _lookup_place(lat, lon)
 
 
 def coordinate_key(lat: float, lon: float) -> tuple[float, float]:
@@ -75,12 +79,12 @@ def reverse_lookups(points: list[tuple[float, float]]) -> dict[tuple[float, floa
 def reverse_lookup(lat: float, lon: float) -> Place:
     place = Place(lat=lat, lon=lon)
     with ThreadPoolExecutor(max_workers=2) as pool:
-        geo_future = pool.submit(_reverse_nominatim, lat, lon)
+        geo_future = pool.submit(_lookup_place, lat, lon)
         elevation_future = pool.submit(_elevation, lat, lon)
         try:
             filled = geo_future.result()
-        except GeocodeError as exc:
-            place.reverse_error = str(exc)
+        except Exception as exc:
+            place.reverse_error = str(exc) or "Place lookup failed."
             filled = None
         try:
             place.altitude = elevation_future.result()
@@ -95,10 +99,37 @@ def reverse_lookup(lat: float, lon: float) -> Place:
         place.country_code = filled.country_code
         place.sublocation = filled.sublocation
         place.display_name = filled.display_name
+        place.reverse_error = filled.reverse_error
     return place
 
 
-def _reverse_nominatim(lat: float, lon: float) -> Place:
+def _lookup_place(lat: float, lon: float) -> Place:
+    """Nearby place first. A geocoder error does not end the lookup before the coast search."""
+    nominatim_error = None
+    place = None
+    water = False
+    try:
+        place, water = _reverse_nominatim(lat, lon)
+    except GeocodeError as exc:
+        nominatim_error = str(exc)
+    if place is not None and place.city and not water:
+        return place
+    nearby = _nearby_place(lat, lon)
+    if nearby is not None and nearby.city:
+        return nearby
+    coast = _nearest_coast(lat, lon)
+    if coast is not None and coast.city:
+        return coast
+    if place is not None:
+        return place
+    if nearby is not None:
+        return nearby
+    failed = Place(lat=lat, lon=lon)
+    failed.reverse_error = nominatim_error
+    return failed
+
+
+def _reverse_nominatim(lat: float, lon: float) -> tuple[Place, bool]:
     data = nominatim_get(
         "reverse",
         {
@@ -136,21 +167,28 @@ def _reverse_nominatim(lat: float, lon: float) -> Place:
         city = _named_feature(data, address)
     if city and sublocation == city:
         sublocation = ""
+    water = _is_water(data, address)
+    if water:
+        city = ""
+        sublocation = ""
     if not country or not code:
         fallback_country, fallback_code = _country_lookup(lat, lon)
         if not country:
             country = fallback_country
         if not code:
             code = fallback_code
-    return Place(
-        lat=lat,
-        lon=lon,
-        city=city,
-        state=state,
-        country=country,
-        country_code=code,
-        sublocation=sublocation,
-        display_name=str(data.get("display_name") or ""),
+    return (
+        Place(
+            lat=lat,
+            lon=lon,
+            city=city,
+            state=state,
+            country=country,
+            country_code=code,
+            sublocation=sublocation,
+            display_name=str(data.get("display_name") or ""),
+        ),
+        water,
     )
 
 
@@ -174,8 +212,206 @@ def _named_feature(data: dict, address: dict) -> str:
     )
 
 
+def _is_water(data: dict, address: dict) -> bool:
+    kind = str(data.get("type") or "").strip().lower()
+    category = str(data.get("category") or data.get("class") or "").strip().lower()
+    if kind in WATER_TYPES:
+        return True
+    if category == "natural" and kind in {"water", "bay", "strait", "coastline"}:
+        return True
+    if _first(address, "sea", "ocean") and not _first(
+        address, "city", "town", "village", "hamlet", "municipality"
+    ):
+        return True
+    return False
+
+
+def _nearby_place(lat: float, lon: float) -> Place | None:
+    """City within the nearby lookup, used when Nominatim did not return a place."""
+    data = _geocoding_sh(lat, lon)
+    if data is None:
+        return None
+    city = str(data.get("city") or "").strip()
+    if not city:
+        return None
+    return Place(
+        lat=lat,
+        lon=lon,
+        city=city,
+        state=str(data.get("region") or "").strip(),
+        country=str(data.get("country") or "").strip(),
+        country_code=str(data.get("country_code") or "").strip().upper(),
+        display_name=city,
+    )
+
+
+def _nearest_coast(lat: float, lon: float) -> Place | None:
+    """Name the nearest coastline when the pin itself has no nearby place."""
+    landfall = _nearest_coastline(lat, lon)
+    if landfall is None:
+        return None
+    land_lat, land_lon = landfall
+    feature = _nearest_coast_feature(land_lat, land_lon)
+    if feature is None:
+        return None
+    name, feature_lat, feature_lon, wikidata_id = feature
+    name = _coast_name(name, wikidata_id, feature_lat, feature_lon)
+    if not name:
+        return None
+    region = _geocoding_sh(land_lat, land_lon) or _geocoding_sh(feature_lat, feature_lon) or {}
+    return Place(
+        lat=lat,
+        lon=lon,
+        city=name,
+        state=str(region.get("region") or "").strip(),
+        country=str(region.get("country") or "").strip(),
+        country_code=str(region.get("country_code") or "").strip().upper(),
+        display_name=name,
+    )
+
+
+def _nearest_coastline(lat: float, lon: float) -> tuple[float, float] | None:
+    for radius in COAST_RADII_M:
+        query = (
+            f"[out:json][timeout:40];"
+            f'way(around:{radius},{lat:.7f},{lon:.7f})["natural"="coastline"];'
+            f"out geom;"
+        )
+        try:
+            data = _overpass(query)
+        except GeocodeError:
+            continue
+        best = None
+        for element in data.get("elements") or []:
+            geometry = element.get("geometry") or []
+            found = _closest_on_geometry(lat, lon, geometry)
+            if found is None:
+                continue
+            if best is None or found[0] < best[0]:
+                best = found
+        if best is not None:
+            return best[1], best[2]
+    return None
+
+
+def _nearest_coast_feature(lat: float, lon: float) -> tuple[str, float, float, str] | None:
+    query = (
+        f"[out:json][timeout:25];("
+        f'node(around:{COAST_NAME_RADIUS_M},{lat:.7f},{lon:.7f})["name"]["natural"~"^(cape|beach|cliff|peninsula|isthmus)$"];'
+        f'node(around:{COAST_NAME_RADIUS_M},{lat:.7f},{lon:.7f})["name"]["place"~"^(city|town|village|hamlet|locality|island|islet|isolated_dwelling)$"];'
+        f");out body;"
+    )
+    try:
+        data = _overpass(query)
+    except GeocodeError:
+        return None
+    best = None
+    for element in data.get("elements") or []:
+        tags = element.get("tags") or {}
+        name = str(tags.get("name") or "").strip()
+        if not name or "lat" not in element or "lon" not in element:
+            continue
+        feature_lat = float(element["lat"])
+        feature_lon = float(element["lon"])
+        distance = haversine_m(lat, lon, feature_lat, feature_lon)
+        if best is None or distance < best[0]:
+            best = (distance, name, feature_lat, feature_lon, str(tags.get("wikidata") or "").strip())
+    if best is None:
+        return None
+    return best[1], best[2], best[3], best[4]
+
+
+def _coast_name(name: str, wikidata_id: str, lat: float, lon: float) -> str:
+    """Use the primary name when the nearest coast label is an alias of that coast."""
+    if wikidata_id:
+        label = _wikidata_label(wikidata_id)
+        if label:
+            return label
+    found = _wikidata_alias(name, lat, lon)
+    return found or name
+
+
+def _wikidata_label(wikidata_id: str) -> str:
+    if not wikidata_id.startswith("Q") or not wikidata_id[1:].isdigit():
+        return ""
+    url = f"https://www.wikidata.org/wiki/Special:EntityData/{wikidata_id}.json"
+    try:
+        data = fetch_json(url, {"User-Agent": USER_AGENT})
+    except GeocodeError:
+        return ""
+    entity = ((data.get("entities") or {}).get(wikidata_id) or {}) if isinstance(data, dict) else {}
+    label = ((entity.get("labels") or {}).get("en") or {}).get("value") or ""
+    return str(label).strip()
+
+
+def _wikidata_alias(name: str, lat: float, lon: float) -> str:
+    query = urllib.parse.urlencode(
+        {
+            "action": "wbsearchentities",
+            "search": name,
+            "language": "en",
+            "uselang": "en",
+            "type": "item",
+            "limit": "5",
+            "format": "json",
+        }
+    )
+    url = "https://www.wikidata.org/w/api.php?" + query
+    try:
+        data = fetch_json(url, {"User-Agent": USER_AGENT})
+    except GeocodeError:
+        return ""
+    hits = data.get("search") if isinstance(data, dict) else None
+    if not isinstance(hits, list):
+        return ""
+    wanted = name.casefold()
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        match = hit.get("match") or {}
+        matched = str(match.get("text") or hit.get("label") or "").strip()
+        label = str(hit.get("label") or "").strip()
+        entity_id = str(hit.get("id") or "").strip()
+        if matched.casefold() != wanted or not label or not entity_id:
+            continue
+        if label.casefold() == wanted:
+            return label
+        if _wikidata_near(entity_id, lat, lon):
+            return label
+    return ""
+
+
+def _wikidata_near(wikidata_id: str, lat: float, lon: float) -> bool:
+    url = f"https://www.wikidata.org/wiki/Special:EntityData/{wikidata_id}.json"
+    try:
+        data = fetch_json(url, {"User-Agent": USER_AGENT})
+    except GeocodeError:
+        return False
+    entity = ((data.get("entities") or {}).get(wikidata_id) or {}) if isinstance(data, dict) else {}
+    claims = ((entity.get("claims") or {}).get("P625") or []) if isinstance(entity, dict) else []
+    for claim in claims:
+        value = (((claim.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {})
+        try:
+            entity_lat = float(value["latitude"])
+            entity_lon = float(value["longitude"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if haversine_m(lat, lon, entity_lat, entity_lon) <= 25_000:
+            return True
+    return False
+
+
 def _country_lookup(lat: float, lon: float) -> tuple[str, str]:
     """Country and ISO code from a server-side lookup when Nominatim omitted them."""
+    data = _geocoding_sh(lat, lon)
+    if data is None:
+        return "", ""
+    country = str(data.get("country") or "").strip()
+    code = str(data.get("country_code") or "").strip().upper()
+    return country, code
+
+
+def _geocoding_sh(lat: float, lon: float) -> dict | None:
     url = "https://geocoding.sh/reverse-geocode?" + urllib.parse.urlencode(
         {
             "lat": f"{lat:.6f}",
@@ -185,12 +421,80 @@ def _country_lookup(lat: float, lon: float) -> tuple[str, str]:
     try:
         data = fetch_json(url, {"User-Agent": USER_AGENT})
     except GeocodeError:
-        return "", ""
+        return None
     if not isinstance(data, dict):
-        return "", ""
-    country = str(data.get("country") or "").strip()
-    code = str(data.get("country_code") or "").strip().upper()
-    return country, code
+        return None
+    return data
+
+
+def _overpass(query: str) -> dict:
+    payload = urllib.parse.urlencode({"data": query}).encode()
+    last_error = "The coast lookup failed."
+    for url in OVERPASS_URLS:
+        request = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=45) as response:
+                raw = response.read()
+        except Exception as exc:
+            last_error = str(exc) or last_error
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            last_error = "The coast lookup returned something that was not JSON."
+            continue
+        if isinstance(data, dict):
+            return data
+        last_error = "The coast lookup returned an unexpected response."
+    raise GeocodeError(last_error)
+
+
+def _closest_on_geometry(lat: float, lon: float, geometry: list) -> tuple[float, float, float] | None:
+    best = None
+    previous = None
+    for point in geometry:
+        try:
+            point_lat = float(point["lat"])
+            point_lon = float(point["lon"])
+        except (KeyError, TypeError, ValueError):
+            previous = None
+            continue
+        if previous is None:
+            distance = haversine_m(lat, lon, point_lat, point_lon)
+            candidate = (distance, point_lat, point_lon)
+        else:
+            close_lat, close_lon = _closest_on_segment(
+                lat, lon, previous[0], previous[1], point_lat, point_lon
+            )
+            candidate = (haversine_m(lat, lon, close_lat, close_lon), close_lat, close_lon)
+        if best is None or candidate[0] < best[0]:
+            best = candidate
+        previous = (point_lat, point_lon)
+    return best
+
+
+def _closest_on_segment(
+    lat: float, lon: float, lat1: float, lon1: float, lat2: float, lon2: float
+) -> tuple[float, float]:
+    mean_lat = math.radians((lat1 + lat2) / 2.0)
+    scale = math.cos(mean_lat) * 6_371_000.0
+
+    def xy(point_lat: float, point_lon: float) -> tuple[float, float]:
+        return (math.radians(point_lon) * scale, math.radians(point_lat) * 6_371_000.0)
+
+    px, py = xy(lat, lon)
+    ax, ay = xy(lat1, lon1)
+    bx, by = xy(lat2, lon2)
+    dx, dy = bx - ax, by - ay
+    length2 = dx * dx + dy * dy
+    if length2 == 0:
+        return lat1, lon1
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / length2))
+    return lat1 + (lat2 - lat1) * t, lon1 + (lon2 - lon1) * t
 
 
 def _elevation(lat: float, lon: float) -> float:

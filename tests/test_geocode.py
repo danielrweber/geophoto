@@ -350,6 +350,248 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(place.country_code, "")
         self.assertIsNone(place.reverse_error)
 
+    def test_reverse_lookup_fills_nearest_coast_when_offshore_pin_has_no_place(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url:
+                if "56.884767" in url and "-136.480644" in url:
+                    raise GeocodeError("The geocoder returned HTTP 404.")
+                return {
+                    "city": "Sitka",
+                    "region": "Alaska",
+                    "country": "United States",
+                    "country_code": "US",
+                }
+            if "wbsearchentities" in url:
+                return {
+                    "search": [
+                        {
+                            "id": "Q41548537",
+                            "label": "Cape Edgecumbe",
+                            "match": {"type": "alias", "text": "Trubitsin Point"},
+                        }
+                    ]
+                }
+            if "wikidata.org" in url:
+                return {
+                    "entities": {
+                        "Q41548537": {
+                            "labels": {"en": {"value": "Cape Edgecumbe"}},
+                            "claims": {
+                                "P625": [
+                                    {
+                                        "mainsnak": {
+                                            "datavalue": {
+                                                "value": {
+                                                    "latitude": 57.0027778,
+                                                    "longitude": -135.8341667,
+                                                }
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                }
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                                {"lat": 56.9981700, "lon": -135.8584300},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "node",
+                        "lat": 56.9947222,
+                        "lon": -135.8352778,
+                        "tags": {"name": "Trubitsin Point", "natural": "cape"},
+                    },
+                    {
+                        "type": "node",
+                        "lat": 57.0027778,
+                        "lon": -135.8341667,
+                        "tags": {
+                            "name": "Cape Edgecumbe",
+                            "natural": "cape",
+                            "wikidata": "Q41548537",
+                        },
+                    },
+                    {
+                        "type": "node",
+                        "lat": 57.05315,
+                        "lon": -135.33088,
+                        "tags": {"name": "Sitka", "place": "town"},
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(56.884767, -136.480644)
+        self.assertEqual(place.city, "Cape Edgecumbe")
+        self.assertEqual(place.state, "Alaska")
+        self.assertEqual(place.country, "United States")
+        self.assertEqual(place.country_code, "US")
+        self.assertEqual(place.altitude, 0.0)
+        self.assertIsNone(place.reverse_error)
+        self.assertIsNone(place.elevation_error)
+
+    def test_reverse_lookup_keeps_a_city_instead_of_a_distant_coast(self):
+        nominatim = {
+            "display_name": "Denver, Colorado, United States",
+            "address": {
+                "city": "Denver",
+                "state": "Colorado",
+                "country": "United States",
+                "country_code": "us",
+            },
+        }
+
+        def unexpected_coast(query):
+            raise AssertionError("coast search ran for a pin that already has a city")
+
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=nominatim), mock.patch(
+            "geophoto.reverse_geo.fetch_json", return_value={"elevation": [1609.0]}
+        ), mock.patch("geophoto.reverse_geo._overpass", side_effect=unexpected_coast) as coast:
+            place = reverse_lookup(39.7392, -104.9903)
+        coast.assert_not_called()
+        self.assertEqual(place.city, "Denver")
+        self.assertEqual(place.state, "Colorado")
+        self.assertEqual(place.country, "United States")
+        self.assertEqual(place.country_code, "US")
+        self.assertEqual(place.altitude, 1609.0)
+        self.assertIsNone(place.reverse_error)
+
+    def test_reverse_lookups_fill_an_offshore_coast_and_keep_a_city(self):
+        denver = {
+            "display_name": "Denver, Colorado, United States",
+            "address": {
+                "city": "Denver",
+                "state": "Colorado",
+                "country": "United States",
+                "country_code": "us",
+            },
+        }
+
+        def fake_nominatim(endpoint, params):
+            if abs(float(params["lat"]) - 39.7392) < 1e-4:
+                return denver
+            raise GeocodeError("The geocoder returned HTTP 629.")
+
+        def fake_fetch(url, headers=None):
+            if "elevation" in url and "56.884767" in url:
+                return {"elevation": [0.0]}
+            if "elevation" in url:
+                return {"elevation": [1609.0]}
+            if "geocoding.sh" in url and "56.884767" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {
+                    "city": "Sitka",
+                    "region": "Alaska",
+                    "country": "United States",
+                    "country_code": "US",
+                }
+            if "wbsearchentities" in url:
+                return {
+                    "search": [
+                        {
+                            "id": "Q41548537",
+                            "label": "Cape Edgecumbe",
+                            "match": {"type": "alias", "text": "Trubitsin Point"},
+                        }
+                    ]
+                }
+            if "wikidata.org" in url:
+                return {
+                    "entities": {
+                        "Q41548537": {
+                            "labels": {"en": {"value": "Cape Edgecumbe"}},
+                            "claims": {
+                                "P625": [
+                                    {
+                                        "mainsnak": {
+                                            "datavalue": {
+                                                "value": {
+                                                    "latitude": 57.0027778,
+                                                    "longitude": -135.8341667,
+                                                }
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                }
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "39.7392" in query or "-104.9903" in query:
+                raise AssertionError("coast search ran for the city pin")
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                                {"lat": 56.9981700, "lon": -135.8584300},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "node",
+                        "lat": 56.9947222,
+                        "lon": -135.8352778,
+                        "tags": {"name": "Trubitsin Point", "natural": "cape"},
+                    },
+                    {
+                        "type": "node",
+                        "lat": 57.05315,
+                        "lon": -135.33088,
+                        "tags": {"name": "Sitka", "place": "town"},
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get", side_effect=fake_nominatim
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            found = reverse_lookups([(56.884767, -136.480644), (39.7392, -104.9903)])
+        coast = found[(56.884767, -136.480644)]
+        city = found[(39.7392, -104.9903)]
+        self.assertEqual(coast.city, "Cape Edgecumbe")
+        self.assertEqual(coast.state, "Alaska")
+        self.assertEqual(coast.country, "United States")
+        self.assertEqual(coast.country_code, "US")
+        self.assertEqual(coast.altitude, 0.0)
+        self.assertIsNone(coast.reverse_error)
+        self.assertEqual(city.city, "Denver")
+        self.assertEqual(city.state, "Colorado")
+        self.assertEqual(city.altitude, 1609.0)
+
     def test_google_without_a_key_is_an_error(self):
         with mock.patch.dict("os.environ", {"GOOGLE_MAPS_API_KEY": ""}, clear=False):
             with self.assertRaises(Exception) as caught:
