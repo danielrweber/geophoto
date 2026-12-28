@@ -415,7 +415,9 @@ class ServerTests(unittest.TestCase):
                 sublocation="",
             )
 
-        with mock.patch("geophoto.reverse_geo.reverse_lookup", side_effect=fake_lookup) as lookup_one:
+        with mock.patch("geophoto.reverse_geo.reverse_lookup", side_effect=fake_lookup) as lookup_one, mock.patch(
+            "geophoto.reverse_geo.fetch_json", return_value={"elevation": [1609.0, 9.0]}
+        ):
             status, payload = self.request(
                 "/api/reverse-selection",
                 {"ids": ["denver.jpg", "denver-copy.jpg", "phoenix.jpg", "plain.jpg"]},

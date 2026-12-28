@@ -9,9 +9,9 @@ nearest coast. A closer place, including a city, still wins. Open-Meteo fills
 elevation in meters.
 Either lookup can fail without discarding the coordinates. A mixed selection
 looks up each distinct pin once. Distinct pins can run together, except
-Nominatim stays at one request per second. Elevation for several pins is one
-Open-Meteo request. A looked-up coordinate is reused for the rest of the
-process.
+Nominatim stays at one request per second. Elevation for several pins is
+batched in Open-Meteo requests of at most 100 coordinates. A looked-up
+coordinate is reused for the rest of the process.
 """
 
 from __future__ import annotations
@@ -48,13 +48,11 @@ _overpass_lock = threading.Lock()
 _geocoding_sh_lock = threading.Lock()
 _wikidata_lock = threading.Lock()
 _open_meteo_lock = threading.Lock()
+# Open-Meteo accepts at most 100 coordinates in one elevation request.
+_OPEN_METEO_BATCH = 100
 
-_elevation_batch_lock = threading.Lock()
-_elevation_batch_keys: set[tuple[float, float]] | None = None
-_elevation_batch_points: list[tuple[float, float]] | None = None
-_elevation_batch_result: dict[tuple[float, float], tuple[float | None, str | None]] | None = None
-_elevation_batch_ready: threading.Event | None = None
-_elevation_batch_started = False
+_prefetch_lock = threading.Lock()
+_prefetched_elevations: dict[tuple[float, float], tuple[float | None, str | None]] | None = None
 
 
 @dataclass
@@ -92,9 +90,9 @@ def reverse_lookups(points: list[tuple[float, float]]) -> dict[tuple[float, floa
     """Look up each distinct coordinate once. Shared pins reuse one result.
 
     Cached pins are returned without another network call. Remaining pins are
-    looked up together. Elevation for those pins is one Open-Meteo request.
-    Nominatim stays serialized at one request per second. One pin that fails
-    does not stop the others.
+    looked up together. Elevation for those pins is fetched in Open-Meteo
+    requests of at most 100 coordinates. Nominatim stays serialized at one
+    request per second. One pin that fails does not stop the others.
     """
     distinct: list[tuple[float, float, tuple[float, float]]] = []
     seen: set[tuple[float, float]] = set()
@@ -128,21 +126,35 @@ def reverse_lookups(points: list[tuple[float, float]]) -> dict[tuple[float, floa
             return key, failed
 
     with _lookups_lock:
-        batched = len(missing) > 1
+        pending: list[tuple[float, float, tuple[float, float]]] = []
+        for lat, lon, key in missing:
+            cached = _cached_place(key, lat, lon)
+            if cached is not None:
+                found[key] = cached
+                continue
+            if _wait_for_inflight(key):
+                cached = _cached_place(key, lat, lon)
+                if cached is not None:
+                    found[key] = cached
+                    continue
+            pending.append((lat, lon, key))
+        if not pending:
+            return found
+        batched = len(pending) > 1
         if batched:
-            _begin_elevation_batch([(lat, lon) for lat, lon, _ in missing])
+            _set_prefetched_elevations(_elevations([(lat, lon) for lat, lon, _ in pending]))
         try:
-            if len(missing) == 1:
-                key, place = lookup_one(missing[0])
+            if len(pending) == 1:
+                key, place = lookup_one(pending[0])
                 found[key] = place
             else:
-                workers = min(len(missing), _LOOKUP_WORKERS)
+                workers = min(len(pending), _LOOKUP_WORKERS)
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    for key, place in pool.map(lookup_one, missing):
+                    for key, place in pool.map(lookup_one, pending):
                         found[key] = place
         finally:
             if batched:
-                _end_elevation_batch()
+                _set_prefetched_elevations(None)
     return found
 
 
@@ -201,6 +213,15 @@ def _finish_lookup(key: tuple[float, float], ready: threading.Event) -> None:
         current = _inflight.get(key)
         if current is ready:
             _inflight.pop(key, None)
+
+
+def _wait_for_inflight(key: tuple[float, float]) -> bool:
+    with _cache_lock:
+        ready = _inflight.get(key)
+    if ready is None:
+        return False
+    ready.wait()
+    return True
 
 
 def _reverse_lookup_uncached(lat: float, lon: float) -> Place:
@@ -808,62 +829,21 @@ def _wrap_lon(lon: float) -> float:
     return (lon + 180) % 360 - 180
 
 
-def _begin_elevation_batch(points: list[tuple[float, float]]) -> None:
-    global _elevation_batch_keys, _elevation_batch_points, _elevation_batch_result
-    global _elevation_batch_ready, _elevation_batch_started
-    with _elevation_batch_lock:
-        _elevation_batch_points = list(points)
-        _elevation_batch_keys = {coordinate_key(lat, lon) for lat, lon in points}
-        _elevation_batch_result = None
-        _elevation_batch_ready = threading.Event()
-        _elevation_batch_started = False
-
-
-def _end_elevation_batch() -> None:
-    global _elevation_batch_keys, _elevation_batch_points, _elevation_batch_result
-    global _elevation_batch_ready, _elevation_batch_started
-    with _elevation_batch_lock:
-        _elevation_batch_keys = None
-        _elevation_batch_points = None
-        _elevation_batch_result = None
-        _elevation_batch_ready = None
-        _elevation_batch_started = False
+def _set_prefetched_elevations(
+    elevations: dict[tuple[float, float], tuple[float | None, str | None]] | None,
+) -> None:
+    global _prefetched_elevations
+    with _prefetch_lock:
+        _prefetched_elevations = elevations
 
 
 def _lookup_elevation(lat: float, lon: float) -> float:
-    global _elevation_batch_started, _elevation_batch_result
     key = coordinate_key(lat, lon)
-    with _elevation_batch_lock:
-        in_batch = _elevation_batch_keys is not None and key in _elevation_batch_keys
-        starter = False
-        ready = None
-        points: list[tuple[float, float]] | None = None
-        if in_batch:
-            starter = not _elevation_batch_started
-            if starter:
-                _elevation_batch_started = True
-            ready = _elevation_batch_ready
-            points = list(_elevation_batch_points or [])
-    if not in_batch:
+    with _prefetch_lock:
+        prefetched = None if _prefetched_elevations is None else _prefetched_elevations.get(key)
+    if prefetched is None:
         return _elevation(lat, lon)
-    if starter:
-        try:
-            result = _elevations(points or [(lat, lon)])
-        except Exception as exc:
-            error = str(exc) or "Elevation was not found."
-            result = {
-                coordinate_key(point_lat, point_lon): (None, error)
-                for point_lat, point_lon in (points or [(lat, lon)])
-            }
-        with _elevation_batch_lock:
-            _elevation_batch_result = result
-        if ready is not None:
-            ready.set()
-    elif ready is not None:
-        ready.wait()
-    with _elevation_batch_lock:
-        result = _elevation_batch_result or {}
-    altitude, error = result.get(key, (None, "Elevation was not in the Open-Meteo response."))
+    altitude, error = prefetched
     if error or altitude is None:
         raise GeocodeError(error or "Elevation was not in the Open-Meteo response.")
     return altitude
@@ -890,6 +870,15 @@ def _elevations(
         ordered.append((lat, lon, key))
     if not ordered:
         return {}
+    result: dict[tuple[float, float], tuple[float | None, str | None]] = {}
+    for start in range(0, len(ordered), _OPEN_METEO_BATCH):
+        result.update(_elevation_chunk(ordered[start : start + _OPEN_METEO_BATCH]))
+    return result
+
+
+def _elevation_chunk(
+    ordered: list[tuple[float, float, tuple[float, float]]],
+) -> dict[tuple[float, float], tuple[float | None, str | None]]:
     url = "https://api.open-meteo.com/v1/elevation?" + urllib.parse.urlencode(
         {
             "latitude": ",".join(f"{lat:.6f}" for lat, _, _ in ordered),

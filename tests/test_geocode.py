@@ -181,7 +181,9 @@ class LookupTests(unittest.TestCase):
                 return denver
             return phoenix
 
-        with mock.patch("geophoto.reverse_geo.reverse_lookup", side_effect=fake_lookup) as lookup_one:
+        with mock.patch("geophoto.reverse_geo.reverse_lookup", side_effect=fake_lookup) as lookup_one, mock.patch(
+            "geophoto.reverse_geo.fetch_json", return_value={"elevation": [1609.0, 9.0]}
+        ):
             found = reverse_lookups(
                 [
                     (39.7392, -104.9903),
@@ -259,6 +261,91 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(len(elevation_urls), 1)
         self.assertEqual(len(_elevation_lats(elevation_urls[0])), 2)
 
+    def test_reverse_lookups_split_elevation_after_one_hundred_pins(self):
+        nominatim = {
+            "display_name": "Denver, Colorado",
+            "address": {
+                "city": "Denver",
+                "state": "Colorado",
+                "country": "United States",
+                "country_code": "us",
+            },
+        }
+        elevation_urls = []
+
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                elevation_urls.append(url)
+                lats = _elevation_lats(url)
+                self.assertLessEqual(len(lats), 100)
+                return {"elevation": [1600.0 + index for index in range(len(lats))]}
+            return {"country": "United States", "country_code": "US"}
+
+        pins = [(39.7000 + index * 0.001, -104.9903) for index in range(101)]
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=nominatim), mock.patch(
+            "geophoto.reverse_geo.fetch_json", side_effect=fake_fetch
+        ):
+            found = reverse_lookups(pins)
+        self.assertEqual(len(found), 101)
+        self.assertEqual(len(elevation_urls), 2)
+        self.assertEqual(len(_elevation_lats(elevation_urls[0])), 100)
+        self.assertEqual(len(_elevation_lats(elevation_urls[1])), 1)
+        self.assertTrue(all(place.altitude is not None for place in found.values()))
+        self.assertTrue(all(place.elevation_error is None for place in found.values()))
+
+    def test_concurrent_reverse_lookup_keeps_elevation_during_mixed_fill(self):
+        nominatim = {
+            "display_name": "Denver, Colorado, United States",
+            "address": {
+                "city": "Denver",
+                "state": "Colorado",
+                "country": "United States",
+                "country_code": "us",
+            },
+        }
+        started = threading.Event()
+        release = threading.Event()
+
+        def fake_nominatim(endpoint, params):
+            started.set()
+            release.wait(2)
+            return nominatim
+
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                lats = _elevation_lats(url)
+                return {"elevation": [1609.0] * max(1, len(lats))}
+            return {"country": "United States", "country_code": "US"}
+
+        mixed_result = {}
+        single_result = {}
+
+        def run_mixed():
+            mixed_result["found"] = reverse_lookups([(39.7392, -104.9903), (39.7500, -104.9903)])
+
+        def run_single():
+            single_result["place"] = reverse_lookup(39.7392, -104.9903)
+
+        with mock.patch("geophoto.reverse_geo.nominatim_get", side_effect=fake_nominatim), mock.patch(
+            "geophoto.reverse_geo.fetch_json", side_effect=fake_fetch
+        ):
+            mixed_worker = threading.Thread(target=run_mixed)
+            mixed_worker.start()
+            self.assertTrue(started.wait(2))
+            single_worker = threading.Thread(target=run_single)
+            single_worker.start()
+            release.set()
+            single_worker.join(2)
+            mixed_worker.join(2)
+        single = single_result["place"]
+        found = mixed_result["found"]
+        self.assertEqual(single.altitude, 1609.0)
+        self.assertIsNone(single.elevation_error)
+        self.assertEqual(found[(39.7392, -104.9903)].altitude, 1609.0)
+        self.assertEqual(found[(39.7500, -104.9903)].altitude, 1609.0)
+        self.assertIsNone(found[(39.7392, -104.9903)].elevation_error)
+        self.assertIsNone(found[(39.7500, -104.9903)].elevation_error)
+
     def test_reverse_lookups_keep_the_other_pins_when_elevation_is_missing(self):
         nominatim = {
             "display_name": "Denver, Colorado",
@@ -297,7 +384,9 @@ class LookupTests(unittest.TestCase):
                 raise RuntimeError("lookup broke")
             return Place(lat=lat, lon=lon, city="Denver", altitude=1609.0)
 
-        with mock.patch("geophoto.reverse_geo.reverse_lookup", side_effect=fake_lookup):
+        with mock.patch("geophoto.reverse_geo.reverse_lookup", side_effect=fake_lookup), mock.patch(
+            "geophoto.reverse_geo.fetch_json", return_value={"elevation": [1609.0, 9.0]}
+        ):
             found = reverse_lookups([(39.7392, -104.9903), (-77.956086, 166.757097)])
         self.assertEqual(found[(39.7392, -104.9903)].city, "Denver")
         self.assertEqual(found[(-77.956086, 166.757097)].reverse_error, "lookup broke")
