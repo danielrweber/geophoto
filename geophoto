@@ -16,6 +16,79 @@ VENV="$ROOT/.venv"
 PY="$VENV/bin/python"
 STAMP="$VENV/.requirements.stamp"
 
+# AppImage/AppDir parents such as RapidRAW export their own libraries, Python
+# home, and GTK paths. Those copies cannot start this window. Files opened
+# from RapidRAW inherits the same environment.
+_strip_appdir_prefix() {
+  local value="$1"
+  local prefix="$2"
+  local cleaned="" part
+  local IFS=:
+  for part in $value; do
+    [ -z "$part" ] && continue
+    case "$part" in
+      "$prefix"|"$prefix"/*) continue ;;
+    esac
+    cleaned="${cleaned:+$cleaned:}$part"
+  done
+  printf '%s' "$cleaned"
+}
+
+_unset_if_under_appdir() {
+  local name="$1"
+  local prefix="$2"
+  local value="${!name:-}"
+  [ -n "$value" ] || return 0
+  case "$value" in
+    "$prefix"|"$prefix"/*) unset "$name" ;;
+  esac
+}
+
+if [ -n "${APPDIR:-}" ]; then
+  _appdir="${APPDIR%/}"
+  if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+    LD_LIBRARY_PATH="$(_strip_appdir_prefix "$LD_LIBRARY_PATH" "$_appdir")"
+    if [ -n "$LD_LIBRARY_PATH" ]; then
+      export LD_LIBRARY_PATH
+    else
+      unset LD_LIBRARY_PATH
+    fi
+  fi
+  if [ -n "${PATH:-}" ]; then
+    PATH="$(_strip_appdir_prefix "$PATH" "$_appdir")"
+    export PATH
+  fi
+  if [ -n "${XDG_DATA_DIRS:-}" ]; then
+    XDG_DATA_DIRS="$(_strip_appdir_prefix "$XDG_DATA_DIRS" "$_appdir")"
+    if [ -n "$XDG_DATA_DIRS" ]; then
+      export XDG_DATA_DIRS
+    else
+      unset XDG_DATA_DIRS
+    fi
+  fi
+  if [ -n "${GSETTINGS_SCHEMA_DIR:-}" ]; then
+    GSETTINGS_SCHEMA_DIR="$(_strip_appdir_prefix "$GSETTINGS_SCHEMA_DIR" "$_appdir")"
+    if [ -n "$GSETTINGS_SCHEMA_DIR" ]; then
+      export GSETTINGS_SCHEMA_DIR
+    else
+      unset GSETTINGS_SCHEMA_DIR
+    fi
+  fi
+  _unset_if_under_appdir PYTHONHOME "$_appdir"
+  _unset_if_under_appdir PYTHONPATH "$_appdir"
+  _unset_if_under_appdir GI_TYPELIB_PATH "$_appdir"
+  _unset_if_under_appdir GDK_PIXBUF_MODULE_FILE "$_appdir"
+  _unset_if_under_appdir GTK_PATH "$_appdir"
+  _unset_if_under_appdir GTK_EXE_PREFIX "$_appdir"
+  _unset_if_under_appdir GTK_DATA_PREFIX "$_appdir"
+  _unset_if_under_appdir GTK_IM_MODULE_FILE "$_appdir"
+  _unset_if_under_appdir GIO_MODULE_DIR "$_appdir"
+  _unset_if_under_appdir GST_PLUGIN_SYSTEM_PATH "$_appdir"
+  _unset_if_under_appdir GST_PLUGIN_SYSTEM_PATH_1_0 "$_appdir"
+  unset APPDIR APPIMAGE
+  unset _appdir
+fi
+
 # --system-site-packages lets the window import the system gi / GTK typelibs.
 if [ ! -x "$PY" ] || ! "$PY" -c "import gi" >/dev/null 2>&1; then
   rm -rf "$VENV"

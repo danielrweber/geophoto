@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 
 from PIL import Image
 
-from geophoto.gui import _absolute_paths, _paths_from_uri_list, main as gui_main
+from geophoto.gui import _absolute_paths, _drop_types, _paths_from_uri_list, main as gui_main
 from geophoto.library import Library, path_from_arg, resolve_open_targets
 from geophoto.server import serve
 
@@ -182,6 +182,10 @@ class FolioPluginTests(unittest.TestCase):
         self.assertIn("MimeType=", desktop)
         self.assertIn("image/jpeg", desktop)
         self.assertIn("image/heic", desktop)
+        self.assertIn("DBusActivatable=true", desktop)
+        service = (ROOT / "share/app.geophoto.GeoPhoto.service").read_text(encoding="utf-8")
+        self.assertIn("Name=app.geophoto.GeoPhoto", service)
+        self.assertIn("Exec=geophoto --gapplication-service", service)
 
 
 class GuiPathTests(unittest.TestCase):
@@ -192,6 +196,36 @@ class GuiPathTests(unittest.TestCase):
     def test_uri_list_keeps_file_uris_and_ignores_photo_ids(self):
         text = "file:///tmp/coast.jpg\ncoast.jpg\nridge.jpg\n"
         self.assertEqual(_paths_from_uri_list(text), ["/tmp/coast.jpg"])
+
+    def test_drop_targets_read_files_and_skip_plain_text(self):
+        class FakeGdk:
+            FileList = "file-list"
+
+        class FakeGio:
+            File = "gfile"
+
+        types = _drop_types(FakeGdk, FakeGio)
+        self.assertEqual(types, ["file-list", "gfile"])
+        self.assertNotIn(str, types)
+
+    def test_launcher_drops_an_appdir_pythonhome(self):
+        launcher = ROOT / "geophoto"
+        with TemporaryDirectory() as temporary:
+            appdir = Path(temporary) / "RapidRAW"
+            appdir.mkdir()
+            env = os.environ.copy()
+            env["APPDIR"] = str(appdir)
+            env["PYTHONHOME"] = str(appdir / "usr")
+            env["LD_LIBRARY_PATH"] = str(appdir / "usr/lib")
+            completed = subprocess.run(
+                [str(launcher), "--version"],
+                check=False,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertIn("geophoto", completed.stdout)
 
     def test_relative_photo_uses_the_caller_directory(self):
         self.assertEqual(

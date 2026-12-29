@@ -17,6 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--version", action="version", version=f"geophoto {__version__}")
+    parser.add_argument("--gapplication-service", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("paths", nargs="*", help="A folder, or a photo whose directory should open.")
     args = parser.parse_args(argv)
     if args.host not in {"127.0.0.1", "localhost"}:
@@ -169,6 +170,7 @@ def _run_gtk(url: str, holder: dict, httpd) -> int:
             parser.add_argument("--web", action="store_true")
             parser.add_argument("--port", type=int, default=0)
             parser.add_argument("--host", default="127.0.0.1")
+            parser.add_argument("--gapplication-service", action="store_true")
             parser.add_argument("paths", nargs="*")
             try:
                 parsed = parser.parse_args(arguments)
@@ -224,27 +226,13 @@ def _accept_file_drops(web, httpd, holder: dict) -> None:
         GLib.idle_add(lambda: _open_in_window(httpd, holder, paths) or False)
         return True
 
-    def on_accept(_target, drop) -> bool:
-        formats = drop.get_formats() if drop is not None else None
-        if formats is None:
-            return False
-        try:
-            if formats.contain_mime_type("text/uri-list"):
-                return True
-            file_list = getattr(Gdk, "FileList", None)
-            if file_list is not None and formats.contain_gtype(file_list):
-                return True
-            if formats.contain_gtype(Gio.File):
-                return True
-        except Exception:
-            return False
-        return False
-
+    # Use the default accept handler. A custom accept that returns True for
+    # text/uri-list made the string target claim Files drops, then GTK failed
+    # to read them as gchararray ("No compatible transfer format found").
     for gtype in _drop_types(Gdk, Gio):
         target = Gtk.DropTarget.new(gtype, Gdk.DragAction.COPY)
         target.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         target.connect("drop", on_drop)
-        target.connect("accept", on_accept)
         web.add_controller(target)
 
 
@@ -254,9 +242,9 @@ def _drop_types(Gdk, Gio) -> list:
     if file_list is not None:
         types.append(file_list)
     types.append(Gio.File)
-    # text/uri-list from Files. A plain str target would also match the
-    # photo list's text/plain drag onto the map.
-    types.append(str)
+    # Do not add str. Files offers text/uri-list, which GTK reads as a
+    # GdkFileList. A string target matches text/plain from the photo list
+    # and cannot deserialize a Files drop.
     return types
 
 
