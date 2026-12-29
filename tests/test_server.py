@@ -15,6 +15,7 @@ from PIL import Image
 
 from geophoto.geocode import Hit, LookupResult
 from geophoto.metadata import MetadataError, read_info
+from geophoto.reverse_geo import clear_lookup_cache
 from geophoto.server import serve
 from geophoto.tagging import commit
 
@@ -26,6 +27,7 @@ class ServerTests(unittest.TestCase):
         os.environ["GEOPHOTO_CONFIG_DIR"] = str(Path(self.tmp.name) / "config")
         os.environ["GEOPHOTO_BACKUP_DIR"] = str(Path(self.tmp.name) / "backups")
         os.environ["GEOPHOTO_CACHE_DIR"] = str(Path(self.tmp.name) / "cache")
+        clear_lookup_cache()
         self.httpd, self.url = serve()
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
@@ -413,7 +415,9 @@ class ServerTests(unittest.TestCase):
                 sublocation="",
             )
 
-        with mock.patch("geophoto.reverse_geo.reverse_lookup", side_effect=fake_lookup) as lookup_one:
+        with mock.patch("geophoto.reverse_geo.reverse_lookup", side_effect=fake_lookup) as lookup_one, mock.patch(
+            "geophoto.reverse_geo.fetch_json", return_value={"elevation": [1609.0, 9.0]}
+        ):
             status, payload = self.request(
                 "/api/reverse-selection",
                 {"ids": ["denver.jpg", "denver-copy.jpg", "phoenix.jpg", "plain.jpg"]},
