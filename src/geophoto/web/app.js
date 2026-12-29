@@ -5,6 +5,8 @@ const PANEL_FIELDS = ["coordinates", ...NUMBER_FIELDS, ...PLACE_FIELDS];
 
 const photos = new Map();
 const selected = new Set();
+const pendingPlaces = new Map();
+let lookupGeneration = 0;
 let order = [];
 let anchor = null;
 let previewTop = null;
@@ -130,6 +132,11 @@ for (const id of PANEL_FIELDS) {
   document.getElementById(id).addEventListener("input", (event) => {
     event.target.dataset.dirty = "1";
     event.target.dataset.mixed = "0";
+    if (id === "coordinates") {
+      lookupGeneration += 1;
+      pendingPlaces.clear();
+      clearLookupProgress();
+    }
     if (id === "heading") renderHeading();
   });
 }
@@ -338,6 +345,8 @@ async function refreshPhotos(schedule, keepDirty) {
   const { data } = await api("/api/photos");
   if ((data.folder || "") !== openFolder) {
     openFolder = data.folder || "";
+    lookupGeneration += 1;
+    pendingPlaces.clear();
     selected.clear();
     anchor = null;
     previewTop = null;
@@ -531,6 +540,19 @@ function selectedIds() {
   return ids;
 }
 
+function selectionKey() {
+  return [...selected].sort().join("\n");
+}
+
+function lookupStillCurrent(generation, folder, selection) {
+  return generation === lookupGeneration && folder === openFolder && selection === selectionKey();
+}
+
+function clearLookupProgress() {
+  const box = document.getElementById("status");
+  if (box.textContent === "Looking up each photo…") setStatus("");
+}
+
 function applyPendingSelect() {
   if (!pendingSelect.length) return;
   const ready = pendingSelect.filter((id) => photos.has(id));
@@ -716,6 +738,23 @@ function displayValue(photo, name) {
   if (name === "coordinates") {
     if (photo.lat == null || photo.lon == null || photo.lat === "" || photo.lon === "") return "";
     return formatCoordinates(photo.lat, photo.lon);
+  }
+  const pending = pendingPlaces.get(photo.id);
+  if (pending && name !== "heading") {
+    if (name === "altitude") {
+      if (pending.altitude == null || pending.altitude === "" || pending.elevation_error) {
+        const current = photo.altitude;
+        if (current == null || current === "") return "";
+        const number = Number(current);
+        return Number.isFinite(number) ? String(Math.round(number * 1000) / 1000) : "";
+      }
+      const number = Number(pending.altitude);
+      return Number.isFinite(number) ? String(Math.round(number * 1000) / 1000) : "";
+    }
+    if (PLACE_FIELDS.includes(name) && !pending.reverse_error) {
+      const filled = pending[name];
+      return filled == null || filled === "" ? "" : String(filled);
+    }
   }
   const value = photo[name];
   if (value == null || value === "") return "";
@@ -1018,9 +1057,11 @@ async function dropAt(ids, lat, lon) {
 async function fillFromPanel() {
   const parsed = panelCoordinates();
   if (parsed === undefined) {
-    setStatus("The selection has mixed coordinates. Paste one pair to look up.");
+    await fillMixedSelection();
     return;
   }
+  lookupGeneration += 1;
+  pendingPlaces.clear();
   if (!parsed) {
     const raw = document.getElementById("coordinates").value.trim();
     setStatus(raw
@@ -1070,10 +1111,49 @@ async function fillFromPanel() {
   }
 }
 
+async function fillMixedSelection() {
+  const ids = selectedIds();
+  if (!ids.length) {
+    setStatus("Select photos first.");
+    return;
+  }
+  const generation = ++lookupGeneration;
+  const folder = openFolder;
+  const selection = selectionKey();
+  setStatus("Looking up each photo…");
+  try {
+    const { data } = await api("/api/reverse-selection", { ids });
+    if (!lookupStillCurrent(generation, folder, selection)) {
+      if (generation === lookupGeneration) clearLookupProgress();
+      return;
+    }
+    pendingPlaces.clear();
+    const places = data.places || {};
+    for (const [id, place] of Object.entries(places)) {
+      pendingPlaces.set(id, place);
+    }
+    for (const name of ["altitude", ...PLACE_FIELDS]) {
+      document.getElementById(name).dataset.dirty = "0";
+    }
+    fillPanel(true);
+    setStatus(data.message || "Place lookup finished. Apply writes them.");
+  } catch (error) {
+    if (!lookupStillCurrent(generation, folder, selection)) {
+      if (generation === lookupGeneration) clearLookupProgress();
+      return;
+    }
+    setStatus(error.message);
+  }
+}
+
 function applySelection() {
   const ids = [...selected];
   if (!ids.length) {
     setStatus("Select photos first.");
+    return;
+  }
+  if (pendingPlaces.size && panelCoordinates() === undefined) {
+    applyPendingPlaces(ids);
     return;
   }
   const body = { ids, overwrite: "ask" };
@@ -1105,7 +1185,52 @@ function applySelection() {
   submitWrite(body, "");
 }
 
+function applyPendingPlaces(ids) {
+  const items = [];
+  const altitude = fieldText("altitude");
+  const heading = fieldText("heading");
+  const sharedPlaces = {};
+  for (const key of PLACE_FIELDS) {
+    const value = fieldText(key);
+    if (value !== undefined) sharedPlaces[key] = value;
+  }
+  for (const id of ids) {
+    const pending = pendingPlaces.get(id);
+    const item = { id };
+    let changed = false;
+    if (altitude !== undefined) {
+      if (altitude === "") item.clear_altitude = true;
+      else item.altitude = Number(altitude);
+      changed = true;
+    } else if (pending && pending.altitude != null && pending.altitude !== "" && !pending.elevation_error) {
+      item.altitude = pending.altitude;
+      changed = true;
+    }
+    if (heading !== undefined) {
+      if (heading === "") item.clear_heading = true;
+      else item.heading = Number(heading);
+      changed = true;
+    }
+    for (const key of PLACE_FIELDS) {
+      if (key in sharedPlaces) {
+        item[key] = sharedPlaces[key];
+        changed = true;
+      } else if (pending && !pending.reverse_error) {
+        item[key] = pending[key] || "";
+        changed = true;
+      }
+    }
+    if (changed) items.push(item);
+  }
+  if (!items.length) {
+    setStatus("Nothing to apply.");
+    return;
+  }
+  submitWrite({ items }, "");
+}
+
 async function submitWrite(body, preface) {
+  lookupGeneration += 1;
   try {
     const { status, data } = await api("/api/write", body);
     if (status === 409 && data.need_confirm) {
@@ -1126,6 +1251,7 @@ async function submitWrite(body, preface) {
     }
     const message = [preface, data.message].filter(Boolean).join(" ");
     setStatus(message);
+    pendingPlaces.clear();
     await refreshPhotos(false);
   } catch (error) {
     setStatus(error.message);
