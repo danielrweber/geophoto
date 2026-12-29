@@ -1,0 +1,758 @@
+"""Read and write photo location metadata with ExifTool.
+
+JPEG and TIFF get EXIF GPS, IPTC IIM, and XMP. HEIC and other non-raw
+images get EXIF GPS and XMP, and no IPTC IIM. Raw files, including DNG,
+are not modified. Their sidecar is named like IMG_0001.DNG.xmp.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, replace
+from pathlib import Path
+
+JPEG_EXT = {".jpg", ".jpeg", ".jpe", ".jfif"}
+TIFF_EXT = {".tif", ".tiff"}
+HEIC_EXT = {".heic", ".heif", ".hif"}
+OTHER_EMBED_EXT = {".png", ".webp", ".avif", ".jxl", ".gif"}
+RAW_EXT = {
+    ".dng",
+    ".cr2",
+    ".cr3",
+    ".nef",
+    ".nrw",
+    ".arw",
+    ".srf",
+    ".sr2",
+    ".orf",
+    ".rw2",
+    ".pef",
+    ".raf",
+    ".raw",
+    ".rwl",
+    ".dcr",
+    ".kdc",
+    ".srw",
+    ".x3f",
+    ".erf",
+    ".mef",
+    ".mos",
+    ".3fr",
+    ".fff",
+    ".iiq",
+    ".rwz",
+    ".gpr",
+}
+PHOTO_EXT = JPEG_EXT | TIFF_EXT | HEIC_EXT | OTHER_EMBED_EXT | RAW_EXT
+
+_TAKEN_RE = re.compile(
+    r"(\d{4})[:\-](\d{2})[:\-](\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2}))?"
+)
+
+
+class MetadataError(Exception):
+    pass
+
+
+@dataclass
+class GeoInfo:
+    lat: float | None = None
+    lon: float | None = None
+    altitude: float | None = None
+    heading: float | None = None
+    heading_ref: str | None = None
+    city: str = ""
+    state: str = ""
+    country: str = ""
+    country_code: str = ""
+    sublocation: str = ""
+    taken: str | None = None
+    date: str | None = None
+
+    @property
+    def has_gps(self) -> bool:
+        return self.lat is not None and self.lon is not None
+
+
+@dataclass
+class GeoUpdate:
+    """Fields left as None are not changed. An empty string clears a place name.
+
+    Numeric clears use the matching clear_* flag.
+    """
+
+    lat: float | None = None
+    lon: float | None = None
+    altitude: float | None = None
+    write_altitude: bool = False
+    clear_altitude: bool = False
+    heading: float | None = None
+    heading_ref: str | None = None
+    write_heading: bool = False
+    clear_heading: bool = False
+    city: str | None = None
+    state: str | None = None
+    country: str | None = None
+    country_code: str | None = None
+    sublocation: str | None = None
+
+    @property
+    def writes_gps(self) -> bool:
+        return self.lat is not None and self.lon is not None
+
+
+def apply_written(info: GeoInfo, update: GeoUpdate) -> GeoInfo:
+    """The location left on a file after update is written.
+
+    Used when the write succeeded but a reread did not return the file, so the
+    library can show the new place instead of the pre-write record.
+    """
+    merged = replace(info)
+    if update.lat is not None and update.lon is not None:
+        merged.lat = update.lat
+        merged.lon = update.lon
+    if update.clear_altitude:
+        merged.altitude = None
+    elif update.write_altitude and update.altitude is not None:
+        merged.altitude = update.altitude
+    if update.clear_heading:
+        merged.heading = None
+        merged.heading_ref = None
+    elif update.write_heading and update.heading is not None:
+        merged.heading = 0.0 if update.heading == 360 else update.heading
+        merged.heading_ref = _direction_ref(update)
+    for field in ("city", "state", "country", "country_code", "sublocation"):
+        incoming = getattr(update, field)
+        if incoming is not None:
+            text = incoming.strip()
+            setattr(merged, field, text.upper() if field == "country_code" else text)
+    return merged
+
+
+def exiftool_bin() -> str:
+    return os.environ.get("EXIFTOOL") or "exiftool"
+
+
+def exiftool_version() -> tuple[int, ...]:
+    if shutil.which(exiftool_bin()) is None and os.environ.get("EXIFTOOL") is None:
+        return ()
+    try:
+        completed = subprocess.run(
+            [exiftool_bin(), "-ver"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ()
+    parts = []
+    for piece in (completed.stdout or "").strip().split("."):
+        digits = "".join(ch for ch in piece if ch.isdigit())
+        if not digits:
+            break
+        parts.append(int(digits))
+    return tuple(parts)
+
+
+def require_exiftool() -> None:
+    if shutil.which(exiftool_bin()) is None and not Path(exiftool_bin()).is_file():
+        raise MetadataError(
+            "ExifTool is not installed. On Arch: sudo pacman -S perl-image-exiftool. "
+            "On Debian or Ubuntu: sudo apt install libimage-exiftool-perl."
+        )
+
+
+def classify(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in JPEG_EXT:
+        return "jpeg"
+    if ext in TIFF_EXT:
+        return "tiff"
+    if ext in HEIC_EXT:
+        return "heic"
+    if ext in RAW_EXT:
+        return "raw"
+    if ext in OTHER_EMBED_EXT:
+        return "image"
+    raise MetadataError(f"{path.name} is not a supported photo.")
+
+
+def is_photo(path: Path) -> bool:
+    return path.suffix.lower() in PHOTO_EXT
+
+
+def sidecar_path(path: Path) -> Path:
+    """The sidecar name Lap and Immich prefer: IMG_0001.DNG.xmp."""
+    return path.with_name(path.name + ".xmp")
+
+
+def read_sidecar_path(path: Path) -> Path | None:
+    """Prefer IMG_0001.DNG.xmp. Fall back to IMG_0001.xmp only for raw files.
+
+    A JPEG must not read IMG_0001.xmp, because that file can belong to a raw
+    with the same stem.
+    """
+    preferred = sidecar_path(path)
+    if preferred.is_file():
+        return preferred
+    if classify(path) != "raw":
+        return None
+    fallback = path.with_suffix(".xmp")
+    if fallback != preferred and fallback.is_file():
+        return fallback
+    return None
+
+
+def read_info(path: Path) -> GeoInfo:
+    require_exiftool()
+    infos = read_many([path])
+    return infos.get(str(path), GeoInfo())
+
+
+def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
+    """Read embedded metadata. A missing file is omitted, not treated as empty.
+
+    Raw files with IMG_0001.DNG.xmp use that sidecar as the location record,
+    including cleared fields. An older IMG_0001.xmp only fills fields it
+    actually has. JPEG and other embedded photos ignore sidecars, so a clear
+    is not filled back in from a leftover file.
+    """
+    require_exiftool()
+    unique: list[Path] = []
+    seen: set[str] = set()
+    sidecars: dict[str, Path] = {}
+    for path in paths:
+        key = str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(path)
+        if classify(path) == "raw":
+            sidecar = read_sidecar_path(path)
+            if sidecar is not None:
+                sidecars[key] = sidecar
+    to_read = list(unique)
+    for sidecar in sidecars.values():
+        to_read.append(sidecar)
+    raw = _exif_batch(to_read) if to_read else {}
+    out: dict[str, GeoInfo] = {}
+    for path in unique:
+        tags = _tags_for(raw, path)
+        if tags is None:
+            continue
+        info = _info_from_tags(tags)
+        sidecar = sidecars.get(str(path))
+        if sidecar is not None:
+            extra = _tags_for(raw, sidecar)
+            if extra is not None:
+                over = _info_from_tags(extra)
+                if sidecar == sidecar_path(path):
+                    info = _prefer_sidecar(info, over)
+                else:
+                    info = _overlay_sidecar(info, over)
+        out[str(path)] = info
+        out[str(path.resolve())] = info
+    return out
+
+
+def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
+    """Update location metadata in place. Returns whether anything changed, and a warning.
+
+    Raw bytes are not opened for writing. An existing sidecar is edited, not
+    replaced: ExifTool changes the GPS, elevation, heading, and place tags and
+    leaves every other tag in the packet. JPEG, HEIC, and the other embedded
+    formats are updated the same way. The warning is a note such as an old
+    ExifTool on HEIC. A raw sidecar stays a complete location record so a later
+    heading-only edit does not drop coordinates already stored beside the file.
+    """
+    require_exiftool()
+    _validate(update)
+    kind = classify(path)
+    warning = None
+    if kind == "raw":
+        update = _complete_raw_update(path, update)
+        target = sidecar_path(path)
+        args = _xmp_args(update)
+    else:
+        target = path
+        args = _embed_args(update, iptc=kind in {"jpeg", "tiff"})
+        if kind == "heic":
+            version = exiftool_version()
+            if version and version < (13, 49):
+                warning = (
+                    f"ExifTool {'.'.join(str(part) for part in version)} wrote this HEIC. "
+                    "iPhone motion photos are safer with ExifTool 13.49 or newer."
+                )
+    if not args:
+        return False, warning
+    _run_exiftool(
+        [
+            "-overwrite_original_in_place",
+            "-m",
+            "-charset",
+            "utf8",
+            "-charset",
+            "filename=utf8",
+            *args,
+            str(target),
+        ]
+    )
+    return True, warning
+
+
+def _validate(update: GeoUpdate) -> None:
+    if (update.lat is None) ^ (update.lon is None):
+        raise MetadataError("Latitude and longitude are written together.")
+    if update.lat is not None:
+        if not -90 <= update.lat <= 90:
+            raise MetadataError("Latitude must be between -90 and 90.")
+        if not -180 <= update.lon <= 180:
+            raise MetadataError("Longitude must be between -180 and 180.")
+    if update.write_heading and update.heading is not None:
+        if not 0 <= update.heading <= 360:
+            raise MetadataError("Heading must be between 0 and 360 degrees.")
+    if update.write_altitude and update.altitude is None and not update.clear_altitude:
+        raise MetadataError("Altitude was marked for writing but had no value.")
+
+
+def _embed_args(update: GeoUpdate, *, iptc: bool) -> list[str]:
+    args: list[str] = []
+    if update.lat is not None and update.lon is not None:
+        lat_ref = "N" if update.lat >= 0 else "S"
+        lon_ref = "E" if update.lon >= 0 else "W"
+        args += [
+            f"-GPSLatitude={abs(update.lat):.8f}",
+            f"-GPSLatitudeRef={lat_ref}",
+            f"-GPSLongitude={abs(update.lon):.8f}",
+            f"-GPSLongitudeRef={lon_ref}",
+            f"-XMP-exif:GPSLatitude={update.lat:.8f}",
+            f"-XMP-exif:GPSLongitude={update.lon:.8f}",
+        ]
+    if update.clear_altitude:
+        args += [
+            "-GPSAltitude=",
+            "-GPSAltitudeRef=",
+            "-XMP-exif:GPSAltitude=",
+            "-XMP-exif:GPSAltitudeRef=",
+        ]
+    elif update.write_altitude and update.altitude is not None:
+        ref = "Above Sea Level" if update.altitude >= 0 else "Below Sea Level"
+        args += [
+            f"-GPSAltitude={abs(update.altitude):.3f}",
+            f"-GPSAltitudeRef={ref}",
+            f"-XMP-exif:GPSAltitude={abs(update.altitude):.3f}",
+            f"-XMP-exif:GPSAltitudeRef={ref}",
+        ]
+    if update.clear_heading:
+        args += [
+            "-GPSImgDirection=",
+            "-GPSImgDirectionRef=",
+            "-XMP-exif:GPSImgDirection=",
+            "-XMP-exif:GPSImgDirectionRef=",
+        ]
+    elif update.write_heading and update.heading is not None:
+        heading = 0.0 if update.heading == 360 else update.heading
+        ref = _direction_ref(update)
+        args += [
+            f"-GPSImgDirection={heading:.4f}",
+            f"-GPSImgDirectionRef={ref}",
+            f"-XMP-exif:GPSImgDirection={heading:.4f}",
+            f"-XMP-exif:GPSImgDirectionRef={ref}",
+        ]
+    place_args, wrote_iptc = _place_args(update, iptc=iptc)
+    args += place_args
+    if wrote_iptc:
+        args.append("-IPTC:CodedCharacterSet=UTF8")
+    return args
+
+
+def _xmp_args(update: GeoUpdate) -> list[str]:
+    """Sidecar tags. ExifTool stores the hemisphere in the XMP GPS number."""
+    args: list[str] = []
+    if update.lat is not None and update.lon is not None:
+        args += [
+            f"-XMP-exif:GPSLatitude={update.lat:.8f}",
+            f"-XMP-exif:GPSLongitude={update.lon:.8f}",
+        ]
+    if update.clear_altitude:
+        args += ["-XMP-exif:GPSAltitude=", "-XMP-exif:GPSAltitudeRef="]
+    elif update.write_altitude and update.altitude is not None:
+        ref = "Above Sea Level" if update.altitude >= 0 else "Below Sea Level"
+        args += [
+            f"-XMP-exif:GPSAltitude={abs(update.altitude):.3f}",
+            f"-XMP-exif:GPSAltitudeRef={ref}",
+        ]
+    if update.clear_heading:
+        args += ["-XMP-exif:GPSImgDirection=", "-XMP-exif:GPSImgDirectionRef="]
+    elif update.write_heading and update.heading is not None:
+        heading = 0.0 if update.heading == 360 else update.heading
+        ref = _direction_ref(update)
+        args += [
+            f"-XMP-exif:GPSImgDirection={heading:.4f}",
+            f"-XMP-exif:GPSImgDirectionRef={ref}",
+        ]
+    place_args, _wrote = _place_args(update, iptc=False)
+    args += place_args
+    return args
+
+
+def _place_args(update: GeoUpdate, *, iptc: bool) -> tuple[list[str], bool]:
+    mapping = (
+        (update.city, "IPTC:City", ("XMP-photoshop:City", "XMP-iptcExt:LocationCreatedCity")),
+        (
+            update.state,
+            "IPTC:Province-State",
+            ("XMP-photoshop:State", "XMP-iptcExt:LocationCreatedProvinceState"),
+        ),
+        (
+            update.country,
+            "IPTC:Country-PrimaryLocationName",
+            ("XMP-photoshop:Country", "XMP-iptcExt:LocationCreatedCountryName"),
+        ),
+        (
+            update.country_code,
+            "IPTC:Country-PrimaryLocationCode",
+            ("XMP-iptcCore:CountryCode", "XMP-iptcExt:LocationCreatedCountryCode"),
+        ),
+        (
+            update.sublocation,
+            "IPTC:Sub-location",
+            ("XMP-iptcCore:Location", "XMP-iptcExt:LocationCreatedSublocation"),
+        ),
+    )
+    args: list[str] = []
+    wrote_iptc = False
+    for value, iptc_tag, xmp_tags in mapping:
+        if value is None:
+            continue
+        text = value.strip()
+        for tag in xmp_tags:
+            args.append(f"-{tag}={text}" if text else f"-{tag}=")
+        if iptc:
+            args.append(f"-{iptc_tag}={text}" if text else f"-{iptc_tag}=")
+            wrote_iptc = True
+    return args, wrote_iptc
+
+
+def _run_exiftool(args: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        completed = subprocess.run(
+            [exiftool_bin(), *args],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise MetadataError("ExifTool timed out.") from exc
+    except OSError as exc:
+        raise MetadataError(f"Could not run ExifTool ({exc}).") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "exiftool failed").strip()
+        raise MetadataError(detail)
+    output = completed.stdout or ""
+    updated = re.search(r"\b[1-9]\d* image files (?:updated|created)", output)
+    wrote_nothing = re.search(r"\b0 image files (?:updated|created)", output)
+    unchanged = "image files unchanged" in output
+    if wrote_nothing and not updated and not unchanged:
+        raise MetadataError(output.strip() or "ExifTool did not update the file.")
+    return completed
+
+
+def _exif_batch(paths: list[Path]) -> dict[str, dict]:
+    found: dict[str, dict] = {}
+    tags = [
+        "-GPS:GPSLatitude",
+        "-GPS:GPSLatitudeRef",
+        "-GPS:GPSLongitude",
+        "-GPS:GPSLongitudeRef",
+        "-GPS:GPSAltitude",
+        "-GPS:GPSAltitudeRef",
+        "-GPS:GPSImgDirection",
+        "-GPS:GPSImgDirectionRef",
+        "-XMP-exif:GPSLatitude",
+        "-XMP-exif:GPSLongitude",
+        "-XMP-exif:GPSAltitude",
+        "-XMP-exif:GPSAltitudeRef",
+        "-XMP-exif:GPSImgDirection",
+        "-XMP-exif:GPSImgDirectionRef",
+        "-Composite:GPSAltitude",
+        "-DateTimeOriginal",
+        "-IPTC:City",
+        "-IPTC:Province-State",
+        "-IPTC:Country-PrimaryLocationName",
+        "-IPTC:Country-PrimaryLocationCode",
+        "-IPTC:Sub-location",
+        "-XMP-photoshop:City",
+        "-XMP-photoshop:State",
+        "-XMP-photoshop:Country",
+        "-XMP-iptcCore:Location",
+        "-XMP-iptcCore:CountryCode",
+        "-XMP-iptcExt:LocationCreatedCity",
+        "-XMP-iptcExt:LocationCreatedProvinceState",
+        "-XMP-iptcExt:LocationCreatedCountryName",
+        "-XMP-iptcExt:LocationCreatedCountryCode",
+        "-XMP-iptcExt:LocationCreatedSublocation",
+    ]
+    for start in range(0, len(paths), 80):
+        chunk = paths[start : start + 80]
+        completed = subprocess.run(
+            [
+                exiftool_bin(),
+                "-json",
+                "-n",
+                "-G1",
+                "-m",
+                "-charset",
+                "utf8",
+                "-charset",
+                "filename=utf8",
+                *tags,
+                *[str(path) for path in chunk],
+            ],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        if not completed.stdout.strip():
+            if completed.returncode != 0:
+                detail = (completed.stderr or "ExifTool could not read the files.").strip()
+                raise MetadataError(detail)
+            continue
+        try:
+            payload = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            raise MetadataError("ExifTool returned unreadable metadata.") from exc
+        if isinstance(payload, dict):
+            payload = [payload]
+        for item in payload:
+            source = item.get("SourceFile")
+            if source:
+                found[str(Path(source))] = item
+                found[source] = item
+    return found
+
+
+def _first(data: dict, *keys: str):
+    for key in keys:
+        value = data.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                continue
+        return value
+    return None
+
+
+def _signed_axis(data: dict, exif_value: str, exif_ref: str, xmp_value: str, negative: str) -> float | None:
+    if exif_value in data and exif_ref in data:
+        try:
+            value = abs(float(data[exif_value]))
+        except (TypeError, ValueError):
+            value = None
+        if value is not None:
+            ref = str(data.get(exif_ref, "")).strip().upper()
+            if ref.startswith(negative):
+                value = -value
+            return value
+    raw = _first(data, xmp_value)
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _altitude(data: dict) -> float | None:
+    composite = data.get("Composite:GPSAltitude")
+    absolute = _first(data, "GPS:GPSAltitude", "XMP-exif:GPSAltitude")
+    ref = _first(data, "GPS:GPSAltitudeRef", "XMP-exif:GPSAltitudeRef")
+    if absolute is not None and ref is not None:
+        try:
+            value = abs(float(absolute))
+        except (TypeError, ValueError):
+            value = None
+        if value is not None:
+            ref_text = str(ref).strip().lower()
+            if ref_text in {"1", "below sea level"}:
+                return -value
+            return value
+    if composite is not None:
+        try:
+            return float(composite)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _info_from_tags(data: dict) -> GeoInfo:
+    if not data:
+        return GeoInfo()
+    taken_raw = None
+    for key, value in data.items():
+        if key == "DateTimeOriginal" or key.endswith(":DateTimeOriginal"):
+            taken_raw = value
+            break
+    taken, date = _parse_taken(taken_raw)
+    heading = _first(data, "GPS:GPSImgDirection", "XMP-exif:GPSImgDirection")
+    heading_value = None
+    if heading is not None:
+        try:
+            heading_value = float(heading)
+        except (TypeError, ValueError):
+            heading_value = None
+    heading_ref = _first(data, "GPS:GPSImgDirectionRef", "XMP-exif:GPSImgDirectionRef")
+    code = _first(
+        data,
+        "XMP-iptcExt:LocationCreatedCountryCode",
+        "XMP-iptcCore:CountryCode",
+        "IPTC:Country-PrimaryLocationCode",
+    )
+    return GeoInfo(
+        lat=_signed_axis(data, "GPS:GPSLatitude", "GPS:GPSLatitudeRef", "XMP-exif:GPSLatitude", "S"),
+        lon=_signed_axis(data, "GPS:GPSLongitude", "GPS:GPSLongitudeRef", "XMP-exif:GPSLongitude", "W"),
+        altitude=_altitude(data),
+        heading=heading_value,
+        heading_ref=str(heading_ref).strip() if heading_ref else None,
+        city=str(
+            _first(data, "XMP-iptcExt:LocationCreatedCity", "XMP-photoshop:City", "IPTC:City") or ""
+        ),
+        state=str(
+            _first(
+                data,
+                "XMP-iptcExt:LocationCreatedProvinceState",
+                "XMP-photoshop:State",
+                "IPTC:Province-State",
+            )
+            or ""
+        ),
+        country=str(
+            _first(
+                data,
+                "XMP-iptcExt:LocationCreatedCountryName",
+                "XMP-photoshop:Country",
+                "IPTC:Country-PrimaryLocationName",
+            )
+            or ""
+        ),
+        country_code=str(code or "").strip().upper(),
+        sublocation=str(
+            _first(
+                data,
+                "XMP-iptcExt:LocationCreatedSublocation",
+                "XMP-iptcCore:Location",
+                "IPTC:Sub-location",
+            )
+            or ""
+        ),
+        taken=taken,
+        date=date,
+    )
+
+
+def _tags_for(raw: dict[str, dict], path: Path) -> dict | None:
+    for key in (str(path), str(path.resolve())):
+        if key in raw:
+            return raw[key]
+    return None
+
+
+def _complete_raw_update(path: Path, update: GeoUpdate) -> GeoUpdate:
+    """Copy the current location into a sidecar update, then apply the edit.
+
+    The preferred sidecar replaces embedded location data on the next read, so
+    it has to carry coordinates that still live only in an older sidecar or in
+    the raw file.
+    """
+    current = read_info(path) if path.exists() or read_sidecar_path(path) else GeoInfo()
+    merged = GeoUpdate()
+    if update.writes_gps:
+        merged.lat = update.lat
+        merged.lon = update.lon
+    elif current.has_gps:
+        merged.lat = current.lat
+        merged.lon = current.lon
+    if update.clear_altitude:
+        merged.clear_altitude = True
+    elif update.write_altitude and update.altitude is not None:
+        merged.altitude = update.altitude
+        merged.write_altitude = True
+    elif current.altitude is not None:
+        merged.altitude = current.altitude
+        merged.write_altitude = True
+    if update.clear_heading:
+        merged.clear_heading = True
+    elif update.write_heading and update.heading is not None:
+        merged.heading = update.heading
+        merged.heading_ref = update.heading_ref or "T"
+        merged.write_heading = True
+    elif current.heading is not None:
+        merged.heading = current.heading
+        merged.heading_ref = current.heading_ref or "T"
+        merged.write_heading = True
+    for field in ("city", "state", "country", "country_code", "sublocation"):
+        incoming = getattr(update, field)
+        setattr(merged, field, incoming if incoming is not None else getattr(current, field))
+    return merged
+
+
+def _prefer_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
+    """The preferred sidecar is the location record, including empty fields."""
+    base.lat = sidecar.lat
+    base.lon = sidecar.lon
+    base.altitude = sidecar.altitude
+    base.heading = sidecar.heading
+    base.heading_ref = sidecar.heading_ref
+    for field in ("city", "state", "country", "country_code", "sublocation"):
+        setattr(base, field, getattr(sidecar, field) or "")
+    if sidecar.taken:
+        base.taken = sidecar.taken
+        base.date = sidecar.date
+    return base
+
+
+def _direction_ref(update: GeoUpdate) -> str:
+    """A heading the user types is true north. A copied heading keeps its ref."""
+    ref = (update.heading_ref or "T").strip().upper()
+    return "M" if ref.startswith("M") else "T"
+
+
+def _overlay_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
+    if sidecar.has_gps:
+        base.lat = sidecar.lat
+        base.lon = sidecar.lon
+        if sidecar.altitude is not None:
+            base.altitude = sidecar.altitude
+        if sidecar.heading is not None:
+            base.heading = sidecar.heading
+            base.heading_ref = sidecar.heading_ref
+    for field in ("city", "state", "country", "country_code", "sublocation"):
+        value = getattr(sidecar, field)
+        if value:
+            setattr(base, field, value)
+    if sidecar.taken and not base.taken:
+        base.taken = sidecar.taken
+        base.date = sidecar.date
+    return base
+
+
+def _parse_taken(value) -> tuple[str | None, str | None]:
+    if not value or not isinstance(value, str):
+        return None, None
+    match = _TAKEN_RE.match(value.strip())
+    if not match:
+        return None, None
+    year, month, day, hour, minute, second = match.groups()
+    date = f"{year}-{month}-{day}"
+    if hour is None:
+        return date, date
+    return f"{date}T{hour}:{minute}:{second}", date

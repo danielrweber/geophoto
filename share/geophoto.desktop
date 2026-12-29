@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=GeoPhoto
+GenericName=Photo geotagger
+Comment=Geotag photos on a map
+Exec=geophoto
+Icon=geophoto
+Terminal=false
+Categories=Graphics;Photography;
+Keywords=photo;gps;geotag;map;exif;coordinates;
+StartupNotify=true
+StartupWMClass=app.geophoto.GeoPhoto
