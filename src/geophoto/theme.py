@@ -18,6 +18,7 @@ EVERFOREST = {
     "accent": "#7fbbb3",
     "muted": "#859289",
     "red": "#e67e80",
+    "green": "#a7c080",
     "selection": "#3d484d",
     "lighter_background": "#343f44",
     "dark_background": "#232a2e",
@@ -77,6 +78,11 @@ def load_palette() -> dict[str, str]:
     for required in ("background", "foreground", "accent"):
         if required not in flat:
             palette[required] = EVERFOREST[required]
+    # Keep Everforest red and green only when the theme named those colors.
+    # Older palettes often have color1 and color2 instead.
+    for named in ("red", "green"):
+        if named not in flat:
+            palette.pop(named, None)
     palette["source"] = str(path)
     return palette
 
@@ -130,6 +136,7 @@ def find_font() -> str:
 
 
 MIN_TEXT_CONTRAST = 4.5
+MIN_DOT_CONTRAST = 3.0
 _DARK_INK = "#1c1c1c"
 _LIGHT_INK = "#f4f1ea"
 
@@ -180,7 +187,39 @@ def readable_palette(palette: dict[str, str]) -> dict[str, str]:
     if _contrast(on_accent, accent) < MIN_TEXT_CONTRAST:
         on_accent = _best_ink(accent)
     readable["on_accent"] = on_accent
+
+    readable["dot_red"] = _readable_indicator(
+        readable.get("red") or readable.get("color1") or readable.get("bright_red"),
+        surfaces,
+        EVERFOREST["red"],
+        foreground,
+    )
+    readable["dot_green"] = _readable_indicator(
+        readable.get("green") or readable.get("color2") or readable.get("bright_green"),
+        surfaces,
+        EVERFOREST["green"],
+        foreground,
+    )
     return readable
+
+
+def _readable_indicator(
+    color: str | None,
+    surfaces: tuple[str, ...],
+    fallback: str,
+    foreground: str,
+) -> str:
+    """Keep a theme red or green when the photo-row dot would still stand out."""
+    for candidate in (_hex(color), _hex(fallback)):
+        if candidate and all(_contrast(candidate, surface) >= MIN_DOT_CONTRAST for surface in surfaces):
+            return candidate
+    base = _hex(color) or _hex(fallback) or foreground
+    for target in (foreground, "#000000", "#ffffff"):
+        for share in (0.35, 0.5, 0.65, 0.8, 1.0):
+            mixed = _mix(target, base, share)
+            if all(_contrast(mixed, surface) >= MIN_DOT_CONTRAST for surface in surfaces):
+                return mixed
+    return _best_ink(surfaces[0])
 
 
 def _readable_muted(foreground: str, surfaces: tuple[str, ...]) -> str:

@@ -6,6 +6,7 @@ const PANEL_FIELDS = ["coordinates", ...NUMBER_FIELDS, ...PLACE_FIELDS];
 const photos = new Map();
 const selected = new Set();
 const pendingPlaces = new Map();
+const unsavedEdits = new Map();
 let lookupGeneration = 0;
 let order = [];
 let anchor = null;
@@ -138,12 +139,14 @@ for (const id of PANEL_FIELDS) {
       clearLookupProgress();
     }
     if (id === "heading") renderHeading();
+    renderList();
   });
 }
 document.getElementById("coordinates").addEventListener("blur", () => {
   const input = document.getElementById("coordinates");
   const parsed = parseCoordinates(input.value);
   if (parsed) input.value = formatCoordinates(parsed.lat, parsed.lon);
+  renderList();
 });
 
 document.addEventListener("keydown", (event) => {
@@ -208,7 +211,10 @@ async function applyTheme() {
     if (data.foreground) root.style.setProperty("--fg", data.foreground);
     if (data.accent) root.style.setProperty("--accent", data.accent);
     if (data.muted) root.style.setProperty("--muted", data.muted);
-    if (data.red) root.style.setProperty("--danger", data.red);
+    if (data.dot_red) root.style.setProperty("--danger", data.dot_red);
+    else if (data.red) root.style.setProperty("--danger", data.red);
+    if (data.dot_green) root.style.setProperty("--saved", data.dot_green);
+    else if (data.green) root.style.setProperty("--saved", data.green);
     if (data.lighter_background) root.style.setProperty("--panel", data.lighter_background);
     if (data.field) root.style.setProperty("--field", data.field);
     if (data.on_accent) root.style.setProperty("--on-accent", data.on_accent);
@@ -347,6 +353,7 @@ async function refreshPhotos(schedule, keepDirty) {
     openFolder = data.folder || "";
     lookupGeneration += 1;
     pendingPlaces.clear();
+    unsavedEdits.clear();
     selected.clear();
     anchor = null;
     previewTop = null;
@@ -376,7 +383,6 @@ async function refreshPhotos(schedule, keepDirty) {
       ? (scanning ? "Reading photos…" : "0 photos")
       : "No folder open";
   }
-  renderList();
   applyPendingSelect();
   renderMarkers();
   if (!fitted && order.some((id) => photos.get(id).has_gps)) {
@@ -387,6 +393,7 @@ async function refreshPhotos(schedule, keepDirty) {
     fitted = true;
   }
   fillPanel(Boolean(keepDirty));
+  renderList();
   noteLibraryError(data.error);
   if (schedule || scanning) {
     window.clearTimeout(pollTimer);
@@ -458,7 +465,10 @@ function rowFor(id, ids) {
   const sub = document.createElement("div");
   sub.className = "sub";
   const dot = document.createElement("span");
-  dot.className = "dot" + (photo.has_gps ? " on" : "");
+  const kind = GeoPhotoSave.photoDotKind(photo, saveContext(photo));
+  dot.className = "dot" + (kind === "unsaved" ? " unsaved" : kind === "saved" ? " on" : "");
+  if (kind === "unsaved") dot.title = "Unsaved";
+  else if (kind === "saved") dot.title = "Saved";
   sub.append(dot);
   const bits = [];
   if (!photo.meta) bits.push("reading…");
@@ -472,9 +482,16 @@ function rowFor(id, ids) {
   button.append(img, text);
   button.addEventListener("click", (event) => select(id, ids, event));
   button.addEventListener("dragstart", (event) => {
-    if (!selected.has(id)) selectOnly(id);
+    if (!selected.has(id)) {
+      selectOnly(id);
+      fillPanel();
+    }
     event.dataTransfer.setData("text/plain", [...selected].join("\n"));
     event.dataTransfer.effectAllowed = "copy";
+  });
+  button.addEventListener("dragend", () => {
+    renderList();
+    renderMarkers();
   });
   return button;
 }
@@ -499,9 +516,9 @@ function select(id, ids, event) {
   } else {
     selectOnly(id);
   }
+  fillPanel();
   renderList();
   renderMarkers();
-  fillPanel();
 }
 
 function selectOnly(id) {
@@ -566,8 +583,8 @@ function applyPendingSelect() {
   previewTop = ready[ready.length - 1];
   anchor = previewTop;
   if (ready.length === pendingSelect.length || !scanning) pendingSelect = [];
-  renderList();
   fillPanel();
+  renderList();
   const row = document.querySelector("#list .photo.selected");
   if (row) row.scrollIntoView({ block: "nearest" });
 }
@@ -578,9 +595,9 @@ function selectShown() {
   const ids = visibleIds();
   for (const id of ids) rememberSelected(id);
   previewTop = ids.length ? ids[ids.length - 1] : null;
+  fillPanel();
   renderList();
   renderMarkers();
-  fillPanel();
 }
 
 function renderMarkers() {
@@ -599,9 +616,9 @@ function renderMarkers() {
     marker.bindTooltip(photo.name, { direction: "top" });
     marker.on("click", () => {
       selectOnly(id);
+      fillPanel();
       renderList();
       renderMarkers();
-      fillPanel();
     });
     marker.addTo(photoLayer);
   }
@@ -734,7 +751,34 @@ function fillPanel(keepDirty) {
   renderHeading();
 }
 
+function panelSnapshot() {
+  const panel = {};
+  for (const name of PANEL_FIELDS) {
+    const input = document.getElementById(name);
+    panel[name] = {
+      value: input.value,
+      dirty: input.dataset.dirty === "1",
+      mixed: input.dataset.mixed === "1",
+    };
+  }
+  return panel;
+}
+
+function saveContext(photo) {
+  return {
+    selected: selected.has(photo.id),
+    panel: panelSnapshot(),
+    pending: pendingPlaces.get(photo.id) || unsavedEdits.get(photo.id) || null,
+  };
+}
+
 function displayValue(photo, name) {
+  const pendingPlace = pendingPlaces.get(photo.id);
+  const failed = pendingPlace ? null : unsavedEdits.get(photo.id);
+  if (failed && Object.prototype.hasOwnProperty.call(failed, name)) {
+    const value = failed[name];
+    return value == null || value === "" ? "" : String(value);
+  }
   if (name === "coordinates") {
     if (photo.lat == null || photo.lon == null || photo.lat === "" || photo.lon === "") return "";
     return formatCoordinates(photo.lat, photo.lon);
@@ -951,6 +995,7 @@ function setHeadingFromPoint(origin, latlng) {
   input.dataset.mixed = "0";
   input.placeholder = "";
   renderHeading();
+  renderList();
 }
 
 function offsetLatLng(origin, bearing, pixels) {
@@ -1074,6 +1119,7 @@ async function fillFromPanel() {
   setStatus("Looking up this point…");
   try {
     const { data } = await api("/api/reverse", { lat, lon });
+    for (const id of selected) unsavedEdits.delete(id);
     const altitude = document.getElementById("altitude");
     if (data.altitude != null && data.altitude !== "") {
       altitude.value = String(data.altitude);
@@ -1106,6 +1152,7 @@ async function fillFromPanel() {
     } else {
       setStatus("Place fields and elevation filled. Apply writes them.");
     }
+    renderList();
   } catch (error) {
     setStatus(error.message);
   }
@@ -1131,11 +1178,13 @@ async function fillMixedSelection() {
     const places = data.places || {};
     for (const [id, place] of Object.entries(places)) {
       pendingPlaces.set(id, place);
+      unsavedEdits.delete(id);
     }
     for (const name of ["altitude", ...PLACE_FIELDS]) {
       document.getElementById(name).dataset.dirty = "0";
     }
     fillPanel(true);
+    renderList();
     setStatus(data.message || "Place lookup finished. Apply writes them.");
   } catch (error) {
     if (!lookupStillCurrent(generation, folder, selection)) {
@@ -1229,8 +1278,27 @@ function applyPendingPlaces(ids) {
   submitWrite({ items }, "");
 }
 
+function intendedWrites(body) {
+  const intended = new Map();
+  if (Array.isArray(body.items)) {
+    for (const item of body.items) {
+      const photo = photos.get(item.id);
+      if (!photo) continue;
+      intended.set(item.id, GeoPhotoSave.intendedFields(photo, { selected: false, pending: item }));
+    }
+    return intended;
+  }
+  for (const id of body.ids || []) {
+    const photo = photos.get(id);
+    if (!photo) continue;
+    intended.set(id, GeoPhotoSave.intendedFields(photo, { selected: false, pending: body }));
+  }
+  return intended;
+}
+
 async function submitWrite(body, preface) {
   lookupGeneration += 1;
+  const intended = intendedWrites(body);
   try {
     const { status, data } = await api("/api/write", body);
     if (status === 409 && data.need_confirm) {
@@ -1247,14 +1315,29 @@ async function submitWrite(body, preface) {
       document.getElementById("confirm-text").textContent =
         `${count} ${count === 1 ? "photo already has" : "photos already have"} GPS coordinates. Overwrite them? Skip leaves those files alone and still writes the rest.`;
       document.getElementById("confirm").showModal();
+      renderList();
       return;
     }
     const message = [preface, data.message].filter(Boolean).join(" ");
     setStatus(message);
     pendingPlaces.clear();
+    for (const id of [...(data.written || []), ...(data.unchanged || []), ...(data.skipped || [])]) {
+      unsavedEdits.delete(id);
+    }
+    for (const item of data.failed || []) {
+      const fields = intended.get(item.id);
+      if (fields) unsavedEdits.set(item.id, fields);
+    }
     await refreshPhotos(false);
+    if (unsavedEdits.size) {
+      fillPanel();
+      renderList();
+    }
   } catch (error) {
     setStatus(error.message);
+    for (const [id, fields] of intended) unsavedEdits.set(id, fields);
+    fillPanel();
+    renderList();
   }
 }
 
