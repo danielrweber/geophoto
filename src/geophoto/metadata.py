@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -48,6 +49,24 @@ RAW_EXT = {
     ".gpr",
 }
 PHOTO_EXT = JPEG_EXT | TIFF_EXT | HEIC_EXT | OTHER_EMBED_EXT | RAW_EXT
+
+_XMP_NS = {
+    "exif": "http://ns.adobe.com/exif/1.0/",
+    "photoshop": "http://ns.adobe.com/photoshop/1.0/",
+    "iptcCore": "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/",
+    "iptcExt": "http://iptc.org/std/Iptc4xmpExt/2008-02-29/",
+    "rdf": "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+}
+_FIELD_PROPS = {
+    "city": (("photoshop", "City"), ("iptcExt", "LocationCreatedCity")),
+    "state": (("photoshop", "State"), ("iptcExt", "LocationCreatedProvinceState")),
+    "country": (("photoshop", "Country"), ("iptcExt", "LocationCreatedCountryName")),
+    "country_code": (("iptcCore", "CountryCode"), ("iptcExt", "LocationCreatedCountryCode")),
+    "sublocation": (("iptcCore", "Location"), ("iptcExt", "LocationCreatedSublocation")),
+    "altitude": (("exif", "GPSAltitude"), ("exif", "GPSAltitudeRef")),
+    "heading": (("exif", "GPSImgDirection"), ("exif", "GPSImgDirectionRef")),
+}
+_PLACE_FIELDS = ("city", "state", "country", "country_code", "sublocation")
 
 _TAKEN_RE = re.compile(
     r"(\d{4})[:\-](\d{2})[:\-](\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2}))?"
@@ -225,11 +244,12 @@ def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
 
     A RapidRAW IMG_0001.xmp overlays the location fields it actually has.
     Missing coordinates, altitude, heading, and place names still come from
-    the raw file or from an older IMG_0001.DNG.xmp. After GeoPhoto writes
-    IMG_0001.xmp, that packet is the location record, including cleared
-    fields. If IMG_0001.xmp is missing, an older GeoPhoto IMG_0001.DNG.xmp
-    is still read. JPEG and other embedded photos ignore sidecars, so a clear
-    is not filled back in from a leftover file.
+    the raw file or from an older IMG_0001.DNG.xmp. An ExifTool toolkit stamp
+    is not treated as a complete record. Empty location tags in IMG_0001.xmp
+    are clears, so those fields stay empty instead of coming back from the
+    raw file or from IMG_0001.DNG.xmp. If IMG_0001.xmp is missing, an older
+    GeoPhoto IMG_0001.DNG.xmp is still read. JPEG and other embedded photos
+    ignore sidecars, so a clear is not filled back in from a leftover file.
     """
     require_exiftool()
     unique: list[Path] = []
@@ -287,10 +307,13 @@ def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
     _validate(update)
     kind = classify(path)
     warning = None
+    cleared = update
     if kind == "raw":
         update = _complete_raw_update(path, update)
         target = sidecar_path(path)
         args = _xmp_args(update)
+        if not target.exists() and not _raw_update_has_values(update):
+            _write_empty_sidecar(target)
     else:
         target = path
         args = _embed_args(update, iptc=kind in {"jpeg", "tiff"})
@@ -315,6 +338,8 @@ def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
             str(target),
         ]
     )
+    if kind == "raw":
+        _persist_sidecar_clears(target, cleared)
     if kind in {"jpeg", "heic"}:
         from geophoto.rapidraw_cache import refresh_rrdata
 
@@ -503,7 +528,6 @@ def _exif_batch(paths: list[Path]) -> dict[str, dict]:
         "-XMP-exif:GPSImgDirection",
         "-XMP-exif:GPSImgDirectionRef",
         "-Composite:GPSAltitude",
-        "-XMP-x:XMPToolkit",
         "-DateTimeOriginal",
         "-IPTC:City",
         "-IPTC:Province-State",
@@ -732,14 +756,6 @@ def _sidecar_tags(raw: dict[str, dict], sidecar: Path | None) -> dict | None:
     return _tags_for(raw, sidecar)
 
 
-def _geophoto_wrote_sidecar(tags: dict | None) -> bool:
-    """GeoPhoto writes through ExifTool, which stamps the packet as the location record."""
-    if not tags:
-        return False
-    toolkit = str(tags.get("XMP-x:XMPToolkit") or tags.get("XMPToolkit") or "")
-    return "exiftool" in toolkit.lower()
-
-
 def _merge_raw_sidecars(
     info: GeoInfo,
     raw: dict[str, dict],
@@ -748,9 +764,10 @@ def _merge_raw_sidecars(
 ) -> GeoInfo:
     """Keep every location field that any raw sidecar or the photo still has.
 
-    A RapidRAW photo.xmp only overrides the fields it stores. After GeoPhoto
-    writes that file, missing fields stay missing so a clear does not come back
-    from the raw file or from photo.dng.xmp.
+    A photo.xmp only overrides the fields it stores. Empty location tags are
+    clears, including clears of values that lived only on the raw file or on
+    photo.dng.xmp. The ExifTool toolkit stamp is not used as proof that the
+    sidecar is a complete record.
     """
     preferred_tags = _sidecar_tags(raw, preferred)
     legacy_tags = _sidecar_tags(raw, legacy)
@@ -760,13 +777,137 @@ def _merge_raw_sidecars(
         if legacy_info is not None:
             return _prefer_sidecar(info, legacy_info)
         return info
-    if preferred_info is not None and _geophoto_wrote_sidecar(preferred_tags):
-        return _prefer_sidecar(info, preferred_info)
     if preferred_info is not None:
         info = _overlay_sidecar(info, preferred_info)
+    cleared = _sidecar_cleared_fields(preferred)
+    info = _apply_sidecar_clears(info, cleared)
     if legacy_info is not None:
-        info = _fill_missing_location(info, legacy_info)
+        info = _fill_missing_location(info, legacy_info, skip=cleared)
     return info
+
+
+def _explicit_clears(update: GeoUpdate) -> list[str]:
+    fields: list[str] = []
+    if update.clear_altitude:
+        fields.append("altitude")
+    if update.clear_heading:
+        fields.append("heading")
+    for field in _PLACE_FIELDS:
+        if getattr(update, field) == "":
+            fields.append(field)
+    return fields
+
+
+def _raw_update_has_values(update: GeoUpdate) -> bool:
+    if update.writes_gps or update.write_altitude or update.write_heading:
+        return True
+    return any(getattr(update, field) for field in _PLACE_FIELDS)
+
+
+def _write_empty_sidecar(path: Path) -> None:
+    path.write_text(
+        """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""/>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+        encoding="utf-8",
+    )
+
+
+def _xml_local(name: str) -> str:
+    return name.rsplit("}", 1)[-1]
+
+
+def _sidecar_field_states(path: Path | None) -> dict[str, str]:
+    """Return set, cleared, or missing for each location field in a sidecar."""
+    states = {field: "missing" for field in _FIELD_PROPS}
+    if path is None or not path.is_file():
+        return states
+    try:
+        root = ET.parse(path).getroot()
+    except (ET.ParseError, OSError):
+        return states
+    values: dict[str, list[str]] = {field: [] for field in _FIELD_PROPS}
+    present: dict[str, bool] = {field: False for field in _FIELD_PROPS}
+    wanted = {
+        local: field
+        for field, props in _FIELD_PROPS.items()
+        for _prefix, local in props
+    }
+    for element in root.iter():
+        local = _xml_local(element.tag)
+        field = wanted.get(local)
+        if field is not None:
+            present[field] = True
+            values[field].append((element.text or "").strip())
+        for attr, raw in element.attrib.items():
+            field = wanted.get(_xml_local(attr))
+            if field is not None:
+                present[field] = True
+                values[field].append(str(raw).strip())
+    for field in _FIELD_PROPS:
+        if any(values[field]):
+            states[field] = "set"
+        elif present[field]:
+            states[field] = "cleared"
+    return states
+
+
+def _sidecar_cleared_fields(path: Path | None) -> set[str]:
+    return {field for field, state in _sidecar_field_states(path).items() if state == "cleared"}
+
+
+def _apply_sidecar_clears(info: GeoInfo, cleared: set[str]) -> GeoInfo:
+    if "altitude" in cleared:
+        info.altitude = None
+    if "heading" in cleared:
+        info.heading = None
+        info.heading_ref = None
+    for field in _PLACE_FIELDS:
+        if field in cleared:
+            setattr(info, field, "")
+    return info
+
+
+def _persist_sidecar_clears(path: Path, update: GeoUpdate) -> None:
+    """Keep an inherited clear on photo.xmp even when ExifTool leaves the file unchanged."""
+    fields = _explicit_clears(update)
+    if not fields:
+        return
+    if not path.exists():
+        _write_empty_sidecar(path)
+    states = _sidecar_field_states(path)
+    pending = [field for field in fields if states.get(field) != "cleared"]
+    if not pending:
+        return
+    text = path.read_text(encoding="utf-8")
+    block = _empty_clear_block(pending)
+    if "</rdf:RDF>" in text:
+        text = text.replace("</rdf:RDF>", block + "</rdf:RDF>", 1)
+    elif "</RDF>" in text:
+        text = text.replace("</RDF>", block + "</RDF>", 1)
+    else:
+        text = text.rstrip() + "\n" + block
+    path.write_text(text, encoding="utf-8")
+
+
+def _empty_clear_block(fields: list[str]) -> str:
+    attrs = ['rdf:about=""']
+    xmlns: list[str] = []
+    seen_ns: set[str] = set()
+    for field in fields:
+        for prefix, local in _FIELD_PROPS[field]:
+            if prefix not in seen_ns:
+                xmlns.append(f'xmlns:{prefix}="{_XMP_NS[prefix]}"')
+                seen_ns.add(prefix)
+            attrs.append(f'{prefix}:{local}=""')
+    joined_ns = " ".join(xmlns)
+    joined_attrs = " ".join(attrs)
+    return f' <rdf:Description {joined_attrs} {joined_ns}/>\n'
+
 
 
 def _prefer_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
@@ -809,18 +950,19 @@ def _overlay_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
     return base
 
 
-def _fill_missing_location(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
+def _fill_missing_location(base: GeoInfo, sidecar: GeoInfo, skip: set[str] | None = None) -> GeoInfo:
     """Copy location fields the current record does not already have."""
+    skipped = skip or set()
     if not base.has_gps and sidecar.has_gps:
         base.lat = sidecar.lat
         base.lon = sidecar.lon
-    if base.altitude is None and sidecar.altitude is not None:
+    if "altitude" not in skipped and base.altitude is None and sidecar.altitude is not None:
         base.altitude = sidecar.altitude
-    if base.heading is None and sidecar.heading is not None:
+    if "heading" not in skipped and base.heading is None and sidecar.heading is not None:
         base.heading = sidecar.heading
         base.heading_ref = sidecar.heading_ref
-    for field in ("city", "state", "country", "country_code", "sublocation"):
-        if not getattr(base, field) and getattr(sidecar, field):
+    for field in _PLACE_FIELDS:
+        if field not in skipped and not getattr(base, field) and getattr(sidecar, field):
             setattr(base, field, getattr(sidecar, field))
     if sidecar.taken and not base.taken:
         base.taken = sidecar.taken

@@ -429,6 +429,130 @@ class MetadataTests(unittest.TestCase):
             self.assertAlmostEqual(info.heading, 90, places=1)
             self.assertTrue(str(info.heading_ref).upper().startswith("T"))
 
+    def test_exiftool_partial_sidecar_keeps_legacy_location(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            (folder / "IMG_0001.xmp").write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Image::ExifTool 12.76">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    photoshop:City="Only City"/>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(
+                donor,
+                GeoUpdate(
+                    lat=10,
+                    lon=20,
+                    altitude=30,
+                    write_altitude=True,
+                    heading=40,
+                    write_heading=True,
+                    city="Legacy City",
+                    state="Colorado",
+                ),
+            )
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            info = read_info(raw)
+            self.assertEqual(info.city, "Only City")
+            self.assertAlmostEqual(info.lat, 10, places=4)
+            self.assertAlmostEqual(info.lon, 20, places=4)
+            self.assertAlmostEqual(info.altitude, 30, places=1)
+            self.assertAlmostEqual(info.heading, 40, places=1)
+            self.assertEqual(info.state, "Colorado")
+            self.assertTrue(legacy.is_file())
+
+    def test_clearing_an_inherited_city_sticks_when_the_sidecar_would_not_change(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            sidecar = folder / "IMG_0001.xmp"
+            sidecar.write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="1"/>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(city="Legacy City"))
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(read_info(raw).city, "Legacy City")
+            write_geo(raw, GeoUpdate(city=""))
+            cleared = read_info(raw)
+            self.assertEqual(cleared.city, "")
+            self.assertIn("Legacy City", legacy.read_text(encoding="utf-8"))
+            self.assertTrue(sidecar.is_file())
+            self.assertIn("Rating", sidecar.read_text(encoding="utf-8"))
+            self.assertEqual(str(_xmp_fields(sidecar).get("Rating")), "1")
+
+    def test_clearing_an_inherited_city_creates_photo_xmp_when_none_exists(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(city="Legacy City"))
+            legacy = folder / "IMG_0001.DNG.xmp"
+            before = sidecar_path(donor).read_text(encoding="utf-8")
+            legacy.write_text(before, encoding="utf-8")
+            self.assertFalse(sidecar_path(raw).exists())
+            self.assertEqual(read_info(raw).city, "Legacy City")
+            write_geo(raw, GeoUpdate(city=""))
+            sidecar = sidecar_path(raw)
+            self.assertTrue(sidecar.is_file())
+            self.assertEqual(sidecar.name, "IMG_0001.xmp")
+            self.assertEqual(read_info(raw).city, "")
+            self.assertTrue(legacy.is_file())
+            self.assertEqual(legacy.read_text(encoding="utf-8"), before)
+
+    def test_clearing_inherited_altitude_and_heading_sticks(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            (folder / "IMG_0001.xmp").write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="1"/>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(altitude=12, write_altitude=True, heading=90, write_heading=True))
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            before = read_info(raw)
+            self.assertAlmostEqual(before.altitude, 12, places=1)
+            self.assertAlmostEqual(before.heading, 90, places=1)
+            write_geo(raw, GeoUpdate(clear_altitude=True, clear_heading=True))
+            cleared = read_info(raw)
+            self.assertIsNone(cleared.altitude)
+            self.assertIsNone(cleared.heading)
+            self.assertTrue(legacy.is_file())
+            self.assertEqual(str(_xmp_fields(folder / "IMG_0001.xmp").get("Rating")), "1")
+
     def test_jpeg_geotag_keeps_unrelated_exif(self):
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / "frame.jpg"

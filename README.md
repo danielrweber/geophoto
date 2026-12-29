@@ -123,7 +123,7 @@ At half width the photo list, map, and Selection panel stay side by side. The ma
 
 For a raw file, GeoPhoto reads and writes `photo.xmp` (the stem plus `.xmp`). If that file already exists, it is edited in place. GPS, elevation, heading, city, state, country, country code, and sublocation change. Title, description, keywords, rating, pick, develop settings, and every other existing tag stay. If a DNG comes straight off the camera and there is no XMP yet, GeoPhoto creates `photo.xmp` with those location fields. The new file is a normal XMP sidecar that RapidRAW can read and later update. GeoPhoto does not create `photo.dng.xmp`.
 
-An older GeoPhoto `photo.dng.xmp` is still read when `photo.xmp` is missing. The next write puts the location into `photo.xmp` and leaves `photo.dng.xmp` where it is. If both files exist, `photo.xmp` is the sidecar that is edited, and `photo.dng.xmp` is not deleted. Empty place fields clear only the place tags GeoPhoto owns.
+An older GeoPhoto `photo.dng.xmp` is still read when `photo.xmp` is missing. The next write puts the location into `photo.xmp` and leaves `photo.dng.xmp` where it is. If both files exist, `photo.xmp` is the sidecar that is edited, and `photo.dng.xmp` is not deleted. A partial `photo.xmp` still fills missing GPS, altitude, heading, and place names from the raw file or from `photo.dng.xmp`. Empty place fields clear only the place tags GeoPhoto owns, and a clear stays cleared even when the old value lived only on the raw file or on `photo.dng.xmp`.
 
 JPEG and HEIC still embed location in the image. GeoPhoto does not write a RapidRAW JPEG `.xmp` sidecar. Embedded JPEG and HEIC metadata is edited in place, so unrelated EXIF, XMP, and IPTC is not wiped.
 
