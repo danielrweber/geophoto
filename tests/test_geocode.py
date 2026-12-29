@@ -4,6 +4,7 @@ from unittest import mock
 
 from geophoto.geocode import (
     DEDUP_METERS,
+    GeocodeError,
     Hit,
     haversine_m,
     lookup,
@@ -202,6 +203,89 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(place.country, "El Salvador")
         self.assertEqual(place.country_code, "SV")
         self.assertEqual(place.sublocation, "")
+
+    def test_reverse_place_uses_named_feature_when_city_is_missing(self):
+        payload = {
+            "display_name": "Phoenix Airfield, Phoenix Sea Ice Shortcut",
+            "name": "Phoenix Airfield",
+            "address": {"aeroway": "Phoenix Airfield", "road": "Phoenix Sea Ice Shortcut"},
+        }
+        country = {"country": "Antarctica", "country_code": "AQ"}
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload), mock.patch(
+            "geophoto.reverse_geo.fetch_json", return_value=country
+        ) as fetch:
+            place = reverse_place(-77.956086, 166.757097)
+        fetch.assert_called_once()
+        self.assertIn("geocoding.sh", fetch.call_args[0][0])
+        self.assertEqual(place.city, "Phoenix Airfield")
+        self.assertEqual(place.state, "")
+        self.assertEqual(place.country, "Antarctica")
+        self.assertEqual(place.country_code, "AQ")
+        self.assertEqual(place.sublocation, "")
+        self.assertIsNone(place.reverse_error)
+
+    def test_reverse_place_uses_aeroway_when_name_is_missing(self):
+        payload = {
+            "display_name": "Phoenix Airfield, Phoenix Sea Ice Shortcut",
+            "address": {"aeroway": "Phoenix Airfield", "road": "Phoenix Sea Ice Shortcut"},
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload), mock.patch(
+            "geophoto.reverse_geo.fetch_json",
+            return_value={"country": "Antarctica", "country_code": "aq"},
+        ):
+            place = reverse_place(-77.956086, 166.757097)
+        self.assertEqual(place.city, "Phoenix Airfield")
+        self.assertEqual(place.country, "Antarctica")
+        self.assertEqual(place.country_code, "AQ")
+
+    def test_reverse_place_does_not_repeat_the_named_feature_as_sublocation(self):
+        payload = {
+            "display_name": "Civic Center, Example",
+            "name": "Civic Center",
+            "address": {"locality": "Civic Center", "country": "United States", "country_code": "us"},
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload):
+            place = reverse_place(39.7392, -104.9903)
+        self.assertEqual(place.city, "Civic Center")
+        self.assertEqual(place.sublocation, "")
+        self.assertEqual(place.country, "United States")
+
+    def test_reverse_place_keeps_nominatim_country_and_skips_the_fallback(self):
+        payload = {
+            "display_name": "City and County Building Plaza, Civic Center, Denver, Colorado, United States",
+            "address": {
+                "city": "Denver",
+                "state": "Colorado",
+                "country": "United States",
+                "country_code": "us",
+                "suburb": "Civic Center",
+            },
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload), mock.patch(
+            "geophoto.reverse_geo.fetch_json"
+        ) as fetch:
+            place = reverse_place(39.7392, -104.9903)
+        fetch.assert_not_called()
+        self.assertEqual(place.city, "Denver")
+        self.assertEqual(place.state, "Colorado")
+        self.assertEqual(place.country, "United States")
+        self.assertEqual(place.country_code, "US")
+        self.assertEqual(place.sublocation, "Civic Center")
+
+    def test_reverse_place_leaves_country_empty_when_the_fallback_fails(self):
+        payload = {
+            "display_name": "Phoenix Airfield, Phoenix Sea Ice Shortcut",
+            "name": "Phoenix Airfield",
+            "address": {"aeroway": "Phoenix Airfield"},
+        }
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload), mock.patch(
+            "geophoto.reverse_geo.fetch_json", side_effect=GeocodeError("offline")
+        ):
+            place = reverse_place(-77.956086, 166.757097)
+        self.assertEqual(place.city, "Phoenix Airfield")
+        self.assertEqual(place.country, "")
+        self.assertEqual(place.country_code, "")
+        self.assertIsNone(place.reverse_error)
 
     def test_google_without_a_key_is_an_error(self):
         with mock.patch.dict("os.environ", {"GOOGLE_MAPS_API_KEY": ""}, clear=False):

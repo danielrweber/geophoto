@@ -1009,7 +1009,8 @@ async function dropAt(ids, lat, lon) {
     else body.heading = Number(heading.value);
   }
   const notes = [];
-  if (place.reverse_error) notes.push("Place names were not found.");
+  const placeFound = PLACE_FIELDS.some((key) => key !== "country_code" && place[key]);
+  if (place.reverse_error || !placeFound) notes.push("Place names were not found.");
   if (place.elevation_error) notes.push("Elevation was not found.");
   await submitWrite(body, notes.join(" "));
 }
@@ -1032,18 +1033,33 @@ async function fillFromPanel() {
   setStatus("Looking up this point…");
   try {
     const { data } = await api("/api/reverse", { lat, lon });
-    for (const key of ["altitude", ...PLACE_FIELDS]) {
-      const input = document.getElementById(key);
-      if (data[key] != null && data[key] !== "") {
-        input.value = key === "altitude" ? String(data[key]) : data[key];
+    const altitude = document.getElementById("altitude");
+    if (data.altitude != null && data.altitude !== "") {
+      altitude.value = String(data.altitude);
+      altitude.dataset.dirty = "1";
+      altitude.dataset.mixed = "0";
+      altitude.placeholder = "";
+    }
+    if (!data.reverse_error) {
+      for (const key of PLACE_FIELDS) {
+        const input = document.getElementById(key);
+        input.value = data[key] || "";
         input.dataset.dirty = "1";
         input.dataset.mixed = "0";
+        input.placeholder = "";
       }
     }
+    const placeFound = ["city", "state", "country", "sublocation"].some(
+      (key) => data[key] != null && data[key] !== ""
+    );
     if (data.reverse_error && data.elevation_error) {
       setStatus(data.reverse_error);
     } else if (data.reverse_error) {
       setStatus(`${data.reverse_error} Elevation was filled. Apply writes the panel.`);
+    } else if (!placeFound && data.elevation_error) {
+      setStatus("Place names were not found. Elevation was not found.");
+    } else if (!placeFound) {
+      setStatus("Place names were not found. Elevation was filled. Apply writes the panel.");
     } else if (data.elevation_error) {
       setStatus("Place fields filled. Elevation was not found. Apply writes the panel.");
     } else {

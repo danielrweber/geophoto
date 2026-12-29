@@ -1,7 +1,10 @@
 """Reverse geocode a pin and look up its elevation.
 
-Nominatim fills city, state, country, and sublocation. Open-Meteo fills
-elevation in meters. Either can fail without discarding the coordinates.
+Nominatim fills city, state, country, and sublocation. When Nominatim has no
+city, a named feature such as the place name or aeroway fills City. When
+country or country code is missing, a second country lookup fills those two
+fields. Open-Meteo fills elevation in meters. Either lookup can fail without
+discarding the coordinates.
 """
 
 from __future__ import annotations
@@ -103,6 +106,16 @@ def _reverse_nominatim(lat: float, lon: float) -> Place:
         if value and value != city:
             sublocation = value
             break
+    if not city:
+        city = _named_feature(data, address)
+    if city and sublocation == city:
+        sublocation = ""
+    if not country or not code:
+        fallback_country, fallback_code = _country_lookup(lat, lon)
+        if not country:
+            country = fallback_country
+        if not code:
+            code = fallback_code
     return Place(
         lat=lat,
         lon=lon,
@@ -113,6 +126,45 @@ def _reverse_nominatim(lat: float, lon: float) -> Place:
         sublocation=sublocation,
         display_name=str(data.get("display_name") or ""),
     )
+
+
+def _named_feature(data: dict, address: dict) -> str:
+    """City stand-in when Nominatim has no settlement name."""
+    name = str(data.get("name") or "").strip()
+    if name:
+        return name
+    return _first(
+        address,
+        "aeroway",
+        "amenity",
+        "tourism",
+        "leisure",
+        "building",
+        "historic",
+        "natural",
+        "shop",
+        "railway",
+        "aerialway",
+    )
+
+
+def _country_lookup(lat: float, lon: float) -> tuple[str, str]:
+    """Country and ISO code from a server-side lookup when Nominatim omitted them."""
+    url = "https://geocoding.sh/reverse-geocode?" + urllib.parse.urlencode(
+        {
+            "lat": f"{lat:.6f}",
+            "lon": f"{lon:.6f}",
+        }
+    )
+    try:
+        data = fetch_json(url, {"User-Agent": USER_AGENT})
+    except GeocodeError:
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    country = str(data.get("country") or "").strip()
+    code = str(data.get("country_code") or "").strip().upper()
+    return country, code
 
 
 def _elevation(lat: float, lon: float) -> float:
