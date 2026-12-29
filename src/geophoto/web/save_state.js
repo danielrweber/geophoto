@@ -58,12 +58,15 @@
   function overlayPending(fields, pending) {
     if (!pending) return fields;
     const next = { ...fields };
-    if (pending.clear_altitude) next.altitude = "";
-    else if (pending.altitude != null && pending.altitude !== "" && !pending.elevation_error) {
+    const snapshot = Object.prototype.hasOwnProperty.call(pending, "coordinates");
+    if (pending.clear_altitude || (snapshot && (pending.altitude == null || pending.altitude === ""))) {
+      next.altitude = "";
+    } else if (pending.altitude != null && pending.altitude !== "" && !pending.elevation_error) {
       next.altitude = formatNumber(pending.altitude);
     }
-    if (pending.clear_heading) next.heading = "";
-    else if (pending.heading != null && pending.heading !== "") {
+    if (pending.clear_heading || (snapshot && (pending.heading == null || pending.heading === ""))) {
+      next.heading = "";
+    } else if (pending.heading != null && pending.heading !== "") {
       next.heading = formatNumber(pending.heading);
     }
     if (pending.lat != null && pending.lon != null && pending.lat !== "" && pending.lon !== "") {

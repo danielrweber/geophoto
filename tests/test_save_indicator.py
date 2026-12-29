@@ -1,11 +1,14 @@
 import json
+import os
 import subprocess
 import unittest
 import urllib.request
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
 
 from geophoto.server import serve
-from geophoto.theme import MIN_DOT_CONTRAST, _contrast, readable_palette
+from geophoto.theme import MIN_DOT_CONTRAST, _contrast, load_palette, readable_palette
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -166,6 +169,26 @@ class SaveStateTests(unittest.TestCase):
         self.assertTrue(decision["unsaved"])
         self.assertEqual(decision["kind"], "unsaved")
 
+    def test_failed_clear_of_elevation_or_heading_stays_unsaved(self):
+        decision = self.decide(
+            _photo(),
+            {
+                "selected": False,
+                "pending": {
+                    "coordinates": "39.739200, -104.990300",
+                    "altitude": "",
+                    "heading": "",
+                    "city": "Denver",
+                    "state": "Colorado",
+                    "country": "United States",
+                    "country_code": "US",
+                    "sublocation": "",
+                },
+            },
+        )
+        self.assertTrue(decision["unsaved"])
+        self.assertEqual(decision["kind"], "unsaved")
+
     def test_failed_write_snapshot_stays_unsaved(self):
         decision = self.decide(
             _photo(),
@@ -225,6 +248,10 @@ class SaveIndicatorUiTests(unittest.TestCase):
         self.assertIn('src="/save_state.js"', html)
         self.assertIn("GeoPhotoSave.photoDotKind", script)
         self.assertIn("fillPanel();\n  renderList();", script)
+        self.assertIn("pendingPlaces.get(photo.id) || unsavedEdits.get(photo.id)", script)
+        self.assertIn("unsavedEdits.delete(id)", script)
+        self.assertIn("for (const [id, fields] of intended) unsavedEdits.set(id, fields);", script)
+        self.assertIn("if (!selected.has(id)) {\n      selectOnly(id);\n      fillPanel();", script)
         self.assertIn('kind === "unsaved" ? " unsaved"', script)
         self.assertIn('if (photo.has_gps) bits.push("GPS")', script)
         self.assertIn(".dot.unsaved { background: var(--danger); }", css)
@@ -255,6 +282,31 @@ class SaveIndicatorUiTests(unittest.TestCase):
             self.assertGreaterEqual(_contrast(color, readable["background"]), MIN_DOT_CONTRAST)
             self.assertGreaterEqual(_contrast(color, readable["selection"]), MIN_DOT_CONTRAST)
             self.assertGreaterEqual(_contrast(color, readable["lighter_background"]), MIN_DOT_CONTRAST)
+
+    def test_older_palette_uses_color1_and_color2_for_dots(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "colors.toml"
+            path.write_text(
+                "\n".join(
+                    [
+                        'background = "#1a1b26"',
+                        'foreground = "#c0caf5"',
+                        'accent = "#7aa2f7"',
+                        'color1 = "#f7768e"',
+                        'color2 = "#9ece6a"',
+                        'mode = "dark"',
+                    ]
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"GEOPHOTO_COLORS": str(path)}):
+                palette = load_palette()
+                readable = readable_palette(palette)
+        self.assertNotIn("red", palette)
+        self.assertNotIn("green", palette)
+        self.assertEqual(readable["dot_red"], "#f7768e")
+        self.assertEqual(readable["dot_green"], "#9ece6a")
 
     def test_low_contrast_theme_dots_are_replaced(self):
         readable = readable_palette(

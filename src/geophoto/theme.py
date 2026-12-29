@@ -78,6 +78,11 @@ def load_palette() -> dict[str, str]:
     for required in ("background", "foreground", "accent"):
         if required not in flat:
             palette[required] = EVERFOREST[required]
+    # Keep Everforest red and green only when the theme named those colors.
+    # Older palettes often have color1 and color2 instead.
+    for named in ("red", "green"):
+        if named not in flat:
+            palette.pop(named, None)
     palette["source"] = str(path)
     return palette
 

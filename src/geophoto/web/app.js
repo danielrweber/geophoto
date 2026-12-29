@@ -482,7 +482,12 @@ function rowFor(id, ids) {
   button.append(img, text);
   button.addEventListener("click", (event) => select(id, ids, event));
   button.addEventListener("dragstart", (event) => {
-    if (!selected.has(id)) selectOnly(id);
+    if (!selected.has(id)) {
+      selectOnly(id);
+      fillPanel();
+      renderList();
+      renderMarkers();
+    }
     event.dataTransfer.setData("text/plain", [...selected].join("\n"));
     event.dataTransfer.effectAllowed = "copy";
   });
@@ -761,12 +766,13 @@ function saveContext(photo) {
   return {
     selected: selected.has(photo.id),
     panel: panelSnapshot(),
-    pending: unsavedEdits.get(photo.id) || pendingPlaces.get(photo.id) || null,
+    pending: pendingPlaces.get(photo.id) || unsavedEdits.get(photo.id) || null,
   };
 }
 
 function displayValue(photo, name) {
-  const failed = unsavedEdits.get(photo.id);
+  const pendingPlace = pendingPlaces.get(photo.id);
+  const failed = pendingPlace ? null : unsavedEdits.get(photo.id);
   if (failed && Object.prototype.hasOwnProperty.call(failed, name)) {
     const value = failed[name];
     return value == null || value === "" ? "" : String(value);
@@ -1111,6 +1117,7 @@ async function fillFromPanel() {
   setStatus("Looking up this point…");
   try {
     const { data } = await api("/api/reverse", { lat, lon });
+    for (const id of selected) unsavedEdits.delete(id);
     const altitude = document.getElementById("altitude");
     if (data.altitude != null && data.altitude !== "") {
       altitude.value = String(data.altitude);
@@ -1169,6 +1176,7 @@ async function fillMixedSelection() {
     const places = data.places || {};
     for (const [id, place] of Object.entries(places)) {
       pendingPlaces.set(id, place);
+      unsavedEdits.delete(id);
     }
     for (const name of ["altitude", ...PLACE_FIELDS]) {
       document.getElementById(name).dataset.dirty = "0";
@@ -1305,6 +1313,7 @@ async function submitWrite(body, preface) {
       document.getElementById("confirm-text").textContent =
         `${count} ${count === 1 ? "photo already has" : "photos already have"} GPS coordinates. Overwrite them? Skip leaves those files alone and still writes the rest.`;
       document.getElementById("confirm").showModal();
+      fillPanel();
       renderList();
       return;
     }
@@ -1325,6 +1334,8 @@ async function submitWrite(body, preface) {
     }
   } catch (error) {
     setStatus(error.message);
+    for (const [id, fields] of intended) unsavedEdits.set(id, fields);
+    fillPanel();
     renderList();
   }
 }
