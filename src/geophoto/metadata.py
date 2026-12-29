@@ -308,9 +308,11 @@ def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
     kind = classify(path)
     warning = None
     cleared = update
+    prior_clears: set[str] = set()
     if kind == "raw":
         update = _complete_raw_update(path, update)
         target = sidecar_path(path)
+        prior_clears = _sidecar_cleared_fields(target) if target.exists() else set()
         args = _xmp_args(update)
         if not target.exists() and not _raw_update_has_values(update):
             _write_empty_sidecar(target)
@@ -339,7 +341,7 @@ def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
         ]
     )
     if kind == "raw":
-        _persist_sidecar_clears(target, cleared)
+        _persist_sidecar_clears(target, cleared, prior_clears)
     if kind in {"jpeg", "heic"}:
         from geophoto.rapidraw_cache import refresh_rrdata
 
@@ -744,9 +746,14 @@ def _complete_raw_update(path: Path, update: GeoUpdate) -> GeoUpdate:
         merged.heading = current.heading
         merged.heading_ref = current.heading_ref or "T"
         merged.write_heading = True
-    for field in ("city", "state", "country", "country_code", "sublocation"):
+    for field in _PLACE_FIELDS:
         incoming = getattr(update, field)
-        setattr(merged, field, incoming if incoming is not None else getattr(current, field))
+        if incoming is not None:
+            setattr(merged, field, incoming)
+            continue
+        current_value = getattr(current, field)
+        if current_value:
+            setattr(merged, field, current_value)
     return merged
 
 
@@ -793,7 +800,8 @@ def _explicit_clears(update: GeoUpdate) -> list[str]:
     if update.clear_heading:
         fields.append("heading")
     for field in _PLACE_FIELDS:
-        if getattr(update, field) == "":
+        value = getattr(update, field)
+        if value is not None and not str(value).strip():
             fields.append(field)
     return fields
 
@@ -801,7 +809,7 @@ def _explicit_clears(update: GeoUpdate) -> list[str]:
 def _raw_update_has_values(update: GeoUpdate) -> bool:
     if update.writes_gps or update.write_altitude or update.write_heading:
         return True
-    return any(getattr(update, field) for field in _PLACE_FIELDS)
+    return any(str(getattr(update, field) or "").strip() for field in _PLACE_FIELDS)
 
 
 def _write_empty_sidecar(path: Path) -> None:
@@ -821,14 +829,33 @@ def _xml_local(name: str) -> str:
     return name.rsplit("}", 1)[-1]
 
 
+def _sidecar_bytes_encoding(data: bytes) -> str:
+    if data.startswith(b"\xff\xfe") or data.startswith(b"\xfe\xff"):
+        return "utf-16"
+    if data.startswith(b"\xef\xbb\xbf"):
+        return "utf-8-sig"
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "utf-16"
+    return "utf-8"
+
+
+def _parse_sidecar_xml(path: Path) -> ET.Element:
+    data = path.read_bytes()
+    encoding = _sidecar_bytes_encoding(data)
+    text = data.decode(encoding)
+    return ET.fromstring(text)
+
+
 def _sidecar_field_states(path: Path | None) -> dict[str, str]:
     """Return set, cleared, or missing for each location field in a sidecar."""
     states = {field: "missing" for field in _FIELD_PROPS}
     if path is None or not path.is_file():
         return states
     try:
-        root = ET.parse(path).getroot()
-    except (ET.ParseError, OSError):
+        root = _parse_sidecar_xml(path)
+    except (ET.ParseError, OSError, UnicodeDecodeError):
         return states
     values: dict[str, list[str]] = {field: [] for field in _FIELD_PROPS}
     present: dict[str, bool] = {field: False for field in _FIELD_PROPS}
@@ -872,9 +899,29 @@ def _apply_sidecar_clears(info: GeoInfo, cleared: set[str]) -> GeoInfo:
     return info
 
 
-def _persist_sidecar_clears(path: Path, update: GeoUpdate) -> None:
-    """Keep an inherited clear on photo.xmp even when ExifTool leaves the file unchanged."""
-    fields = _explicit_clears(update)
+def _clears_to_keep(update: GeoUpdate, prior_clears: set[str]) -> list[str]:
+    """Clears from this edit, plus earlier clears the edit does not replace."""
+    fields = list(_explicit_clears(update))
+    seen = set(fields)
+    for field in prior_clears:
+        if field in seen:
+            continue
+        if field == "altitude" and update.write_altitude and not update.clear_altitude:
+            continue
+        if field == "heading" and update.write_heading and not update.clear_heading:
+            continue
+        if field in _PLACE_FIELDS:
+            incoming = getattr(update, field)
+            if incoming is not None and str(incoming).strip():
+                continue
+        fields.append(field)
+        seen.add(field)
+    return fields
+
+
+def _persist_sidecar_clears(path: Path, update: GeoUpdate, prior_clears: set[str] | None = None) -> None:
+    """Keep cleared location fields on photo.xmp, including clears a later edit does not mention."""
+    fields = _clears_to_keep(update, prior_clears or set())
     if not fields:
         return
     if not path.exists():
@@ -883,30 +930,49 @@ def _persist_sidecar_clears(path: Path, update: GeoUpdate) -> None:
     pending = [field for field in fields if states.get(field) != "cleared"]
     if not pending:
         return
-    text = path.read_text(encoding="utf-8")
-    block = _empty_clear_block(pending)
-    if "</rdf:RDF>" in text:
-        text = text.replace("</rdf:RDF>", block + "</rdf:RDF>", 1)
-    elif "</RDF>" in text:
-        text = text.replace("</RDF>", block + "</RDF>", 1)
+    try:
+        data = path.read_bytes()
+        encoding = _sidecar_bytes_encoding(data)
+        text = data.decode(encoding)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise MetadataError(f"Could not record a cleared location in {path.name}.") from exc
+    updated = _insert_clear_markers(text, pending)
+    if encoding == "utf-16":
+        path.write_bytes(updated.encode("utf-16"))
     else:
-        text = text.rstrip() + "\n" + block
-    path.write_text(text, encoding="utf-8")
+        path.write_text(updated, encoding="utf-8")
 
 
-def _empty_clear_block(fields: list[str]) -> str:
-    attrs = ['rdf:about=""']
-    xmlns: list[str] = []
-    seen_ns: set[str] = set()
+_RDF_CLOSE_RE = re.compile(r"</(?:([A-Za-z_][\w.-]*):)?RDF\s*>")
+
+
+def _insert_clear_markers(text: str, fields: list[str]) -> str:
+    """Insert empty location tags without rewriting the rest of the sidecar."""
+    matches = list(_RDF_CLOSE_RE.finditer(text))
+    if not matches:
+        raise MetadataError("The sidecar is not a readable XMP packet.")
+    close = matches[-1]
+    prefix = close.group(1)
+    if prefix:
+        tag = f"{prefix}:Description"
+        about = f'{prefix}:about=""'
+        xmlns = []
+        if f"xmlns:{prefix}=" not in text:
+            xmlns.append(f'xmlns:{prefix}="{_XMP_NS["rdf"]}"')
+    else:
+        tag = "Description"
+        about = 'about=""'
+        xmlns = [f'xmlns="{_XMP_NS["rdf"]}"']
+    seen_ns = {prefix} if prefix else set()
+    attrs = [about]
     for field in fields:
-        for prefix, local in _FIELD_PROPS[field]:
-            if prefix not in seen_ns:
-                xmlns.append(f'xmlns:{prefix}="{_XMP_NS[prefix]}"')
-                seen_ns.add(prefix)
-            attrs.append(f'{prefix}:{local}=""')
-    joined_ns = " ".join(xmlns)
-    joined_attrs = " ".join(attrs)
-    return f' <rdf:Description {joined_attrs} {joined_ns}/>\n'
+        for ns_prefix, local in _FIELD_PROPS[field]:
+            if ns_prefix not in seen_ns:
+                xmlns.append(f'xmlns:{ns_prefix}="{_XMP_NS[ns_prefix]}"')
+                seen_ns.add(ns_prefix)
+            attrs.append(f'{ns_prefix}:{local}=""')
+    block = f" <{tag} {' '.join(attrs)} {' '.join(xmlns)}/>\n"
+    return text[: close.start()] + block + text[close.start() :]
 
 
 

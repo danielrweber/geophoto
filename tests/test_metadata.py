@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import patch
 from tempfile import TemporaryDirectory
@@ -552,6 +553,122 @@ class MetadataTests(unittest.TestCase):
             self.assertIsNone(cleared.heading)
             self.assertTrue(legacy.is_file())
             self.assertEqual(str(_xmp_fields(folder / "IMG_0001.xmp").get("Rating")), "1")
+
+    def test_later_write_keeps_a_previously_cleared_inherited_city(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            sidecar = folder / "IMG_0001.xmp"
+            sidecar.write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmp:Rating="3">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Keep this title</rdf:li></rdf:Alt></dc:title>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(lat=10, lon=20, city="Legacy City"))
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            write_geo(raw, GeoUpdate(city=""))
+            self.assertEqual(read_info(raw).city, "")
+            write_geo(raw, GeoUpdate(heading=45, write_heading=True))
+            later = read_info(raw)
+            self.assertEqual(later.city, "")
+            self.assertAlmostEqual(later.heading, 45, places=1)
+            self.assertAlmostEqual(later.lat, 10, places=4)
+            self.assertTrue(legacy.is_file())
+            tags = _xmp_fields(sidecar)
+            self.assertEqual(tags.get("Title"), "Keep this title")
+            self.assertEqual(str(tags.get("Rating")), "3")
+
+    def test_whitespace_place_clear_sticks_when_the_city_was_inherited(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            (folder / "IMG_0001.xmp").write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="1"/>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(city="Legacy City"))
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            write_geo(raw, GeoUpdate(city="   "))
+            self.assertEqual(read_info(raw).city, "")
+            self.assertTrue(legacy.is_file())
+            self.assertEqual(str(_xmp_fields(folder / "IMG_0001.xmp").get("Rating")), "1")
+
+    def test_utf16_sidecar_can_persist_an_inherited_city_clear(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            sidecar = folder / "IMG_0001.xmp"
+            sidecar.write_bytes(
+                """<?xml version="1.0" encoding="UTF-16"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="2"/>
+ </rdf:RDF>
+</x:xmpmeta>
+""".encode("utf-16")
+            )
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(city="Legacy City"))
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            write_geo(raw, GeoUpdate(city=""))
+            self.assertEqual(read_info(raw).city, "")
+            self.assertTrue(legacy.is_file())
+            self.assertEqual(str(_xmp_fields(sidecar).get("Rating")), "2")
+
+    def test_default_rdf_namespace_sidecar_can_persist_an_inherited_city_clear(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            sidecar = folder / "IMG_0001.xmp"
+            sidecar.write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <RDF xmlns="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <Description about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>
+ </RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(city="Legacy City"))
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            write_geo(raw, GeoUpdate(city=""))
+            self.assertEqual(read_info(raw).city, "")
+            self.assertTrue(legacy.is_file())
+            text = sidecar.read_text(encoding="utf-8")
+            self.assertIn('xmp:Rating="4"', text)
+            ET.fromstring(text)
 
     def test_jpeg_geotag_keeps_unrelated_exif(self):
         with TemporaryDirectory() as temporary:
