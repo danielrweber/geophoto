@@ -18,6 +18,26 @@ def _jpeg(path: Path) -> None:
     Image.new("RGB", (24, 16), (20, 40, 60)).save(path, "JPEG", quality=85)
 
 
+def _xmp_fields(path: Path) -> dict:
+    completed = subprocess.run(
+        [
+            exiftool_bin(),
+            "-json",
+            "-Title",
+            "-Description",
+            "-Rating",
+            "-Pick",
+            "-XMP-xmpDM:Pick",
+            "-Subject",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return json.loads(completed.stdout)[0]
+
+
 class MetadataTests(unittest.TestCase):
     def test_jpeg_round_trip_includes_place_names_and_true_north(self):
         with TemporaryDirectory() as temporary:
@@ -51,6 +71,8 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(info.country, "Chile")
             self.assertEqual(info.country_code, "CL")
             self.assertEqual(info.sublocation, "Cerro Alegre")
+            self.assertFalse((Path(temporary) / "frame.xmp").exists())
+            self.assertFalse((Path(temporary) / "frame.jpg.xmp").exists())
 
     def test_existing_sidecar_keeps_an_unrelated_tag(self):
         with TemporaryDirectory() as temporary:
@@ -119,6 +141,160 @@ class MetadataTests(unittest.TestCase):
             self.assertIn("+0.35", edited)
             self.assertEqual(read_info(raw).city, "Santa Tecla")
             self.assertAlmostEqual(read_info(raw).lat, 13.692940, places=4)
+            self.assertEqual(sidecar.name, "IMG_0001.xmp")
+            self.assertFalse((Path(temporary) / "IMG_0001.DNG.xmp").exists())
+
+    def test_rapidraw_sidecar_keeps_title_description_rating_and_pick(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "20261225_151735_L1000300.dng"
+            raw.write_bytes(b"raw-bytes-stay")
+            sidecar = folder / "20261225_151735_L1000300.xmp"
+            sidecar.write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:xmpDM="http://ns.adobe.com/xmp/1.0/DynamicMedia/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmp:Rating="4"
+    xmpDM:pick="1">
+   <dc:title>
+    <rdf:Alt>
+     <rdf:li xml:lang="x-default">Elliot and Cooper keeping Hallie out.</rdf:li>
+    </rdf:Alt>
+   </dc:title>
+   <dc:description>
+    <rdf:Alt>
+     <rdf:li xml:lang="x-default">Elliot and Cooper the dog keeping Hallie from going up the stairs with a child gate.</rdf:li>
+    </rdf:Alt>
+   </dc:description>
+   <dc:subject>
+    <rdf:Bag>
+     <rdf:li>family</rdf:li>
+    </rdf:Bag>
+   </dc:subject>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            inode = sidecar.stat().st_ino
+            write_geo(
+                raw,
+                GeoUpdate(
+                    lat=37.464350,
+                    lon=-107.805503,
+                    altitude=2161,
+                    write_altitude=True,
+                    heading=12,
+                    write_heading=True,
+                    city="La Plata County",
+                    state="Colorado",
+                    country="United States",
+                    country_code="US",
+                    sublocation="Durango",
+                ),
+            )
+            self.assertEqual(sidecar_path(raw), sidecar)
+            self.assertEqual(sidecar.name, "20261225_151735_L1000300.xmp")
+            self.assertTrue(sidecar.is_file())
+            self.assertFalse((folder / "20261225_151735_L1000300.dng.xmp").exists())
+            self.assertEqual(sidecar.stat().st_ino, inode)
+            tags = _xmp_fields(sidecar)
+            self.assertEqual(tags.get("Title"), "Elliot and Cooper keeping Hallie out.")
+            self.assertIn("child gate", str(tags.get("Description", "")))
+            self.assertEqual(str(tags.get("Rating")), "4")
+            self.assertIn(str(tags.get("Pick", tags.get("XMP-xmpDM:Pick", ""))), {"1", "1.0"})
+            subject = tags.get("Subject")
+            if isinstance(subject, list):
+                self.assertIn("family", subject)
+            else:
+                self.assertEqual(subject, "family")
+            info = read_info(raw)
+            self.assertAlmostEqual(info.lat, 37.464350, places=4)
+            self.assertEqual(info.city, "La Plata County")
+            self.assertEqual(info.country_code, "US")
+            write_geo(raw, GeoUpdate(city="", state="", country="", country_code="", sublocation=""))
+            cleared = _xmp_fields(sidecar)
+            self.assertEqual(cleared.get("Title"), "Elliot and Cooper keeping Hallie out.")
+            self.assertIn("child gate", str(cleared.get("Description", "")))
+            self.assertEqual(str(cleared.get("Rating")), "4")
+            self.assertIn(str(cleared.get("Pick", cleared.get("XMP-xmpDM:Pick", ""))), {"1", "1.0"})
+            self.assertEqual(read_info(raw).city, "")
+            self.assertAlmostEqual(read_info(raw).lat, 37.464350, places=4)
+            self.assertFalse((folder / "20261225_151735_L1000300.dng.xmp").exists())
+
+    def test_legacy_dng_xmp_is_read_and_left_in_place_on_write(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(
+                donor,
+                GeoUpdate(lat=40.7, lon=-74.0, city="New York", altitude=10, write_altitude=True),
+            )
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            before = legacy.read_text(encoding="utf-8")
+            info = read_info(raw)
+            self.assertAlmostEqual(info.lat, 40.7, places=4)
+            self.assertEqual(info.city, "New York")
+            self.assertFalse(sidecar_path(raw).exists())
+            write_geo(raw, GeoUpdate(city="Brooklyn"))
+            sidecar = sidecar_path(raw)
+            self.assertEqual(sidecar.name, "IMG_0001.xmp")
+            self.assertTrue(sidecar.is_file())
+            self.assertTrue(legacy.is_file())
+            self.assertEqual(legacy.read_text(encoding="utf-8"), before)
+            updated = read_info(raw)
+            self.assertEqual(updated.city, "Brooklyn")
+            self.assertAlmostEqual(updated.lat, 40.7, places=4)
+
+    def test_both_sidecars_edit_photo_xmp_and_leave_legacy_alone(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            sidecar = sidecar_path(raw)
+            sidecar.write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmp:Rating="2">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Keep this title</rdf:li></rdf:Alt></dc:title>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(lat=1.5, lon=2.5, city="Legacy City"))
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            before = legacy.read_text(encoding="utf-8")
+            info = read_info(raw)
+            self.assertEqual(info.city, "Legacy City")
+            self.assertAlmostEqual(info.lat, 1.5, places=4)
+            write_geo(raw, GeoUpdate(city="Rapid City"))
+            self.assertTrue(legacy.is_file())
+            self.assertEqual(legacy.read_text(encoding="utf-8"), before)
+            text = sidecar.read_text(encoding="utf-8")
+            self.assertIn("Keep this title", text)
+            self.assertEqual(read_info(raw).city, "Rapid City")
+            self.assertAlmostEqual(read_info(raw).lat, 1.5, places=4)
+            tags = _xmp_fields(sidecar)
+            self.assertEqual(tags.get("Title"), "Keep this title")
+            self.assertEqual(str(tags.get("Rating")), "2")
 
     def test_jpeg_geotag_keeps_unrelated_exif(self):
         with TemporaryDirectory() as temporary:
@@ -167,13 +343,93 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(raw.read_bytes(), before)
             self.assertEqual(raw.stat().st_mtime_ns, stamp)
             sidecar = sidecar_path(raw)
-            self.assertEqual(sidecar.name, "IMG_0001.DNG.xmp")
+            self.assertEqual(sidecar.name, "IMG_0001.xmp")
+            self.assertTrue(sidecar.is_file())
+            self.assertFalse((Path(temporary) / "IMG_0001.DNG.xmp").exists())
             info = read_info(raw)
             self.assertAlmostEqual(info.lat, 13.794185, places=5)
             self.assertAlmostEqual(info.lon, -88.896530, places=5)
             self.assertEqual(info.city, "San Salvador")
             self.assertEqual(info.country, "El Salvador")
             self.assertEqual(classify(raw), "raw")
+
+    def test_camera_raw_with_no_sidecar_creates_rapidraw_photo_xmp(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "20261225_151735_L1000300.dng"
+            raw.write_bytes(b"camera-dng-with-no-xmp")
+            before = raw.read_bytes()
+            self.assertEqual(list(folder.glob("*.xmp")), [])
+            write_geo(
+                raw,
+                GeoUpdate(
+                    lat=37.464350,
+                    lon=-107.805503,
+                    altitude=2161,
+                    write_altitude=True,
+                    heading=12,
+                    write_heading=True,
+                    city="La Plata County",
+                    state="Colorado",
+                    country="United States",
+                    country_code="US",
+                    sublocation="Durango",
+                ),
+            )
+            sidecar = folder / "20261225_151735_L1000300.xmp"
+            self.assertEqual(sidecar_path(raw), sidecar)
+            self.assertTrue(sidecar.is_file())
+            self.assertFalse((folder / "20261225_151735_L1000300.dng.xmp").exists())
+            self.assertEqual([path.name for path in folder.glob("*.xmp")], [sidecar.name])
+            self.assertEqual(raw.read_bytes(), before)
+            text = sidecar.read_text(encoding="utf-8")
+            self.assertIn("x:xmpmeta", text)
+            self.assertIn("rdf:RDF", text)
+            self.assertIn("GPSLatitude", text)
+            self.assertIn("La Plata County", text)
+            self.assertIn("Colorado", text)
+            self.assertIn("United States", text)
+            completed = subprocess.run(
+                [
+                    exiftool_bin(),
+                    "-json",
+                    "-GPSLatitude",
+                    "-GPSLongitude",
+                    "-GPSAltitude",
+                    "-City",
+                    "-State",
+                    "-Country",
+                    "-CountryCode",
+                    "-Location",
+                    str(sidecar),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            tags = json.loads(completed.stdout)[0]
+            self.assertIn("GPSLatitude", tags)
+            self.assertIn("GPSLongitude", tags)
+            self.assertEqual(tags.get("City"), "La Plata County")
+            self.assertEqual(tags.get("State"), "Colorado")
+            self.assertEqual(tags.get("Country"), "United States")
+            self.assertEqual(tags.get("CountryCode"), "US")
+            info = read_info(raw)
+            self.assertAlmostEqual(info.lat, 37.464350, places=4)
+            self.assertAlmostEqual(info.lon, -107.805503, places=4)
+            self.assertAlmostEqual(info.altitude, 2161, places=1)
+            self.assertAlmostEqual(info.heading, 12, places=1)
+            self.assertEqual(info.city, "La Plata County")
+            self.assertEqual(info.state, "Colorado")
+            self.assertEqual(info.country, "United States")
+            self.assertEqual(info.country_code, "US")
+            self.assertEqual(info.sublocation, "Durango")
+            inode = sidecar.stat().st_ino
+            write_geo(raw, GeoUpdate(city="Durango"))
+            self.assertEqual(sidecar.stat().st_ino, inode)
+            self.assertFalse((folder / "20261225_151735_L1000300.dng.xmp").exists())
+            self.assertEqual(read_info(raw).city, "Durango")
+            self.assertAlmostEqual(read_info(raw).lat, 37.464350, places=4)
 
     def test_heic_arguments_do_not_include_iptc(self):
         from geophoto.metadata import _embed_args
@@ -208,7 +464,7 @@ class MetadataTests(unittest.TestCase):
             raw.write_bytes(b"raw-bytes")
             write_geo(raw, GeoUpdate(lat=13.7, lon=-89.2, city="San Salvador"))
             shared = folder / "IMG_0001.xmp"
-            shared.write_text(sidecar_path(raw).read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertTrue(shared.is_file())
             info = read_info(jpeg)
             self.assertFalse(info.has_gps)
             self.assertEqual(info.city, "")
@@ -219,11 +475,12 @@ class MetadataTests(unittest.TestCase):
             jpeg = folder / "frame.jpg"
             _jpeg(jpeg)
             write_geo(jpeg, GeoUpdate(lat=10, lon=20, city="Embedded"))
-            stale = sidecar_path(jpeg)
+            stale = folder / "frame.jpg.xmp"
             raw = folder / "other.dng"
             raw.write_bytes(b"raw")
             write_geo(raw, GeoUpdate(lat=1, lon=2, city="Sidecar"))
             stale.write_text(sidecar_path(raw).read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertFalse((folder / "frame.xmp").exists())
             info = read_info(jpeg)
             self.assertAlmostEqual(info.lat, 10, places=5)
             self.assertEqual(info.city, "Embedded")
@@ -467,6 +724,35 @@ class BackupTests(unittest.TestCase):
                 self.assertEqual(len(again), 1)
                 self.assertEqual(again[0].read_bytes(), original)
                 self.assertEqual(read_info(path).city, "Two")
+            finally:
+                os.environ.pop("GEOPHOTO_BACKUP_DIR", None)
+
+    def test_existing_rapidraw_sidecar_is_backed_up_before_the_first_write(self):
+        with TemporaryDirectory() as temporary:
+            os.environ["GEOPHOTO_BACKUP_DIR"] = temporary + "/backups"
+            try:
+                raw = Path(temporary) / "IMG_0001.DNG"
+                raw.write_bytes(b"raw-bytes")
+                sidecar = sidecar_path(raw)
+                original = (
+                    '<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">\n'
+                    '  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">\n'
+                    '    <rdf:Description rdf:about=""\n'
+                    '      xmlns:xmp="http://ns.adobe.com/xap/1.0/"\n'
+                    '      xmp:Rating="3"/>\n'
+                    "  </rdf:RDF>\n"
+                    "</x:xmpmeta>\n"
+                )
+                sidecar.write_text(original, encoding="utf-8")
+                commit(raw, GeoUpdate(lat=1, lon=2, city="First"))
+                copies = list(Path(temporary, "backups").rglob("IMG_0001.xmp"))
+                self.assertEqual(len(copies), 1)
+                self.assertEqual(copies[0].read_text(encoding="utf-8"), original)
+                commit(raw, GeoUpdate(lat=3, lon=4, city="Second"))
+                again = list(Path(temporary, "backups").rglob("IMG_0001.xmp"))
+                self.assertEqual(len(again), 1)
+                self.assertEqual(again[0].read_text(encoding="utf-8"), original)
             finally:
                 os.environ.pop("GEOPHOTO_BACKUP_DIR", None)
 

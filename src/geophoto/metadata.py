@@ -2,7 +2,7 @@
 
 JPEG and TIFF get EXIF GPS, IPTC IIM, and XMP. HEIC and other non-raw
 images get EXIF GPS and XMP, and no IPTC IIM. Raw files, including DNG,
-are not modified. Their sidecar is named like IMG_0001.DNG.xmp.
+are not modified. Their sidecar follows RapidRAW: IMG_0001.xmp.
 """
 
 from __future__ import annotations
@@ -187,24 +187,30 @@ def is_photo(path: Path) -> bool:
 
 
 def sidecar_path(path: Path) -> Path:
-    """The sidecar name Lap and Immich prefer: IMG_0001.DNG.xmp."""
+    """RapidRAW sidecar name: stem plus .xmp, such as IMG_0001.xmp."""
+    return path.with_suffix(".xmp")
+
+
+def legacy_sidecar_path(path: Path) -> Path:
+    """Older GeoPhoto sidecar name: full filename plus .xmp, such as IMG_0001.DNG.xmp."""
     return path.with_name(path.name + ".xmp")
 
 
 def read_sidecar_path(path: Path) -> Path | None:
-    """Prefer IMG_0001.DNG.xmp. Fall back to IMG_0001.xmp only for raw files.
+    """The sidecar GeoPhoto reads for a raw file.
 
-    A JPEG must not read IMG_0001.xmp, because that file can belong to a raw
-    with the same stem.
+    Prefer RapidRAW's IMG_0001.xmp. If that file is missing, fall back to an
+    older GeoPhoto IMG_0001.DNG.xmp. JPEG and other embedded photos do not
+    read a sidecar, because IMG_0001.xmp can belong to a raw with the same stem.
     """
+    if classify(path) != "raw":
+        return None
     preferred = sidecar_path(path)
     if preferred.is_file():
         return preferred
-    if classify(path) != "raw":
-        return None
-    fallback = path.with_suffix(".xmp")
-    if fallback != preferred and fallback.is_file():
-        return fallback
+    legacy = legacy_sidecar_path(path)
+    if legacy != preferred and legacy.is_file():
+        return legacy
     return None
 
 
@@ -217,15 +223,17 @@ def read_info(path: Path) -> GeoInfo:
 def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
     """Read embedded metadata. A missing file is omitted, not treated as empty.
 
-    Raw files with IMG_0001.DNG.xmp use that sidecar as the location record,
-    including cleared fields. An older IMG_0001.xmp only fills fields it
-    actually has. JPEG and other embedded photos ignore sidecars, so a clear
+    Raw files use RapidRAW's IMG_0001.xmp as the location record when that
+    sidecar has location fields, including cleared place names. A RapidRAW
+    packet that only has rating or title leaves the raw file's own location
+    in place. If IMG_0001.xmp is missing, an older GeoPhoto IMG_0001.DNG.xmp
+    is still read. JPEG and other embedded photos ignore sidecars, so a clear
     is not filled back in from a leftover file.
     """
     require_exiftool()
     unique: list[Path] = []
     seen: set[str] = set()
-    sidecars: dict[str, Path] = {}
+    sidecars: dict[str, tuple[Path | None, Path | None]] = {}
     for path in paths:
         key = str(path)
         if key in seen:
@@ -233,12 +241,18 @@ def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
         seen.add(key)
         unique.append(path)
         if classify(path) == "raw":
-            sidecar = read_sidecar_path(path)
-            if sidecar is not None:
-                sidecars[key] = sidecar
+            preferred = sidecar_path(path)
+            preferred_file = preferred if preferred.is_file() else None
+            legacy = legacy_sidecar_path(path)
+            legacy_file = legacy if legacy != preferred and legacy.is_file() else None
+            if preferred_file is not None or legacy_file is not None:
+                sidecars[key] = (preferred_file, legacy_file)
     to_read = list(unique)
-    for sidecar in sidecars.values():
-        to_read.append(sidecar)
+    for preferred_file, legacy_file in sidecars.values():
+        if preferred_file is not None:
+            to_read.append(preferred_file)
+        if legacy_file is not None:
+            to_read.append(legacy_file)
     raw = _exif_batch(to_read) if to_read else {}
     out: dict[str, GeoInfo] = {}
     for path in unique:
@@ -246,15 +260,9 @@ def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
         if tags is None:
             continue
         info = _info_from_tags(tags)
-        sidecar = sidecars.get(str(path))
-        if sidecar is not None:
-            extra = _tags_for(raw, sidecar)
-            if extra is not None:
-                over = _info_from_tags(extra)
-                if sidecar == sidecar_path(path):
-                    info = _prefer_sidecar(info, over)
-                else:
-                    info = _overlay_sidecar(info, over)
+        pair = sidecars.get(str(path))
+        if pair is not None:
+            info = _merge_raw_sidecars(info, raw, pair[0], pair[1])
         out[str(path)] = info
         out[str(path.resolve())] = info
     return out
@@ -263,12 +271,16 @@ def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
 def write_geo(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
     """Update location metadata in place. Returns whether anything changed, and a warning.
 
-    Raw bytes are not opened for writing. An existing sidecar is edited, not
-    replaced: ExifTool changes the GPS, elevation, heading, and place tags and
-    leaves every other tag in the packet. JPEG, HEIC, and the other embedded
-    formats are updated the same way. The warning is a note such as an old
-    ExifTool on HEIC. A raw sidecar stays a complete location record so a later
-    heading-only edit does not drop coordinates already stored beside the file.
+    Raw bytes are not opened for writing. The raw sidecar is RapidRAW's
+    IMG_0001.xmp. An existing file is edited in place: ExifTool changes the
+    GPS, elevation, heading, and place tags and leaves every other tag in the
+    packet, including title, description, keywords, rating, and pick. If a raw
+    file has no XMP yet, GeoPhoto creates IMG_0001.xmp as a normal XMP packet
+    with the location fields. An older IMG_0001.DNG.xmp is not written or
+    deleted. JPEG, HEIC, and the other embedded formats are updated in the
+    photo itself. The warning is a note such as an old ExifTool on HEIC. A raw
+    sidecar stays a complete location record so a later heading-only edit does
+    not drop coordinates already stored beside the file.
     """
     require_exiftool()
     _validate(update)
@@ -677,9 +689,8 @@ def _tags_for(raw: dict[str, dict], path: Path) -> dict | None:
 def _complete_raw_update(path: Path, update: GeoUpdate) -> GeoUpdate:
     """Copy the current location into a sidecar update, then apply the edit.
 
-    The preferred sidecar replaces embedded location data on the next read, so
-    it has to carry coordinates that still live only in an older sidecar or in
-    the raw file.
+    After a write, IMG_0001.xmp is the location record, so it has to carry
+    coordinates that still live only in an older sidecar or in the raw file.
     """
     current = read_info(path) if path.exists() or read_sidecar_path(path) else GeoInfo()
     merged = GeoUpdate()
@@ -711,6 +722,48 @@ def _complete_raw_update(path: Path, update: GeoUpdate) -> GeoUpdate:
         incoming = getattr(update, field)
         setattr(merged, field, incoming if incoming is not None else getattr(current, field))
     return merged
+
+
+def _has_location(info: GeoInfo) -> bool:
+    return bool(
+        info.has_gps
+        or info.altitude is not None
+        or info.heading is not None
+        or info.city
+        or info.state
+        or info.country
+        or info.country_code
+        or info.sublocation
+    )
+
+
+def _info_from_sidecar(raw: dict[str, dict], sidecar: Path | None) -> GeoInfo | None:
+    if sidecar is None:
+        return None
+    extra = _tags_for(raw, sidecar)
+    if extra is None:
+        return None
+    return _info_from_tags(extra)
+
+
+def _merge_raw_sidecars(
+    info: GeoInfo,
+    raw: dict[str, dict],
+    preferred: Path | None,
+    legacy: Path | None,
+) -> GeoInfo:
+    """Use RapidRAW's photo.xmp when it has location. Otherwise keep older location."""
+    preferred_info = _info_from_sidecar(raw, preferred)
+    legacy_info = _info_from_sidecar(raw, legacy)
+    if preferred_info is not None and _has_location(preferred_info):
+        return _prefer_sidecar(info, preferred_info)
+    if preferred_info is not None:
+        info = _overlay_sidecar(info, preferred_info)
+    if legacy_info is None:
+        return info
+    if preferred is None:
+        return _prefer_sidecar(info, legacy_info)
+    return _overlay_sidecar(info, legacy_info)
 
 
 def _prefer_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:

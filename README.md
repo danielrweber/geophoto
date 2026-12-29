@@ -119,17 +119,21 @@ At half width the photo list, map, and Selection panel stay side by side. The ma
 | --- | --- |
 | JPEG, TIFF | EXIF GPS, IPTC place names, and the XMP twins, embedded |
 | HEIC, HEIF, HIF, AVIF, PNG, WebP | EXIF GPS and XMP. No IPTC IIM (HEIC cannot store it) |
-| DNG and other raw | Sidecar only, named `IMG_0001.DNG.xmp`. The raw bytes are not modified |
+| DNG and other raw | Sidecar only, named like RapidRAW: `IMG_0001.xmp`. The raw bytes are not modified |
 
-An existing sidecar is edited in place. GPS, elevation, heading, and place tags change; other XMP, such as develop settings, stays. Embedded JPEG and HEIC metadata is edited the same way, so unrelated EXIF, XMP, and IPTC is not wiped.
+For a raw file, GeoPhoto reads and writes `photo.xmp` (the stem plus `.xmp`). If that file already exists, it is edited in place. GPS, elevation, heading, city, state, country, country code, and sublocation change. Title, description, keywords, rating, pick, develop settings, and every other existing tag stay. If a DNG comes straight off the camera and there is no XMP yet, GeoPhoto creates `photo.xmp` with those location fields. The new file is a normal XMP sidecar that RapidRAW can read and later update. GeoPhoto does not create `photo.dng.xmp`.
 
-After a successful JPEG or HEIC write, GeoPhoto updates a sibling RapidRAW cache when one already exists. That cache is named like `photo.jpg.rrdata`. RapidRAW prefers it over the photo, so the GPS, altitude, heading, and place names in the cache are rewritten to match the file. Rating, flag, title, caption, develop adjustments, and unrelated EXIF stay. GeoPhoto does not create a `.rrdata` when RapidRAW has not written one, and it does not rewrite a RapidRAW `.xmp` sidecar.
+An older GeoPhoto `photo.dng.xmp` is still read when `photo.xmp` is missing. The next write puts the location into `photo.xmp` and leaves `photo.dng.xmp` where it is. If both files exist, `photo.xmp` is the sidecar that is edited, and `photo.dng.xmp` is not deleted. Empty place fields clear only the place tags GeoPhoto owns.
+
+JPEG and HEIC still embed location in the image. GeoPhoto does not write a RapidRAW JPEG `.xmp` sidecar. Embedded JPEG and HEIC metadata is edited in place, so unrelated EXIF, XMP, and IPTC is not wiped.
+
+After a successful JPEG or HEIC write, GeoPhoto updates a sibling RapidRAW cache when one already exists. That cache is named like `photo.jpg.rrdata`. RapidRAW prefers it over the photo, so the GPS, altitude, heading, and place names in the cache are rewritten to match the file. Rating, flag, title, caption, develop adjustments, and unrelated EXIF stay. GeoPhoto does not create a `.rrdata` when RapidRAW has not written one.
 
 GPS is latitude, longitude, and altitude. Place names are city, state/province, country, country code, and sublocation. Heading is written only when the panel has one, and the reference is true north.
 
 iPhone motion-photo HEICs are safer with ExifTool 13.49 or newer. Set `EXIFTOOL` to that binary if the system one is older. The window says so when it writes a HEIC with an older ExifTool.
 
-The first write to a file is copied to `~/.local/share/geophoto/backups`. Later writes leave that copy as it was. A new raw sidecar has no original file to keep.
+The first write to a file is copied to `~/.local/share/geophoto/backups`. Later writes leave that copy as it was. For a raw file, that backup is of `photo.xmp` when that sidecar already exists. A new raw sidecar has no original file to keep.
 
 ### Immich
 

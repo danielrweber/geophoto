@@ -51,7 +51,10 @@ def plan_writes(photos: list[PhotoRef], update: GeoUpdate, overwrite: str) -> Wr
 
 
 def commit(path: Path, update: GeoUpdate) -> tuple[bool, str | None]:
-    """Back up the file that will change, then write. A new sidecar has no original to keep."""
+    """Back up the file that will change, then write. A new sidecar has no original to keep.
+
+    Raw writes change RapidRAW's photo.xmp. An older photo.dng.xmp is left alone.
+    """
     target = sidecar_path(path) if classify(path) == "raw" else path
     if target.is_file():
         backup_once(target)
