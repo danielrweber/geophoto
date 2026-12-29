@@ -30,6 +30,8 @@ let fitted = false;
 let openFolder = "";
 let libraryError = "";
 let tokenQuery = encodeURIComponent(TOKEN);
+let pendingSelect = [];
+let pendingSelectKey = "";
 
 const map = L.map("map", { zoomControl: true, worldCopyJump: true }).setView([20, 0], 2);
 const osmAttribution = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
@@ -61,6 +63,7 @@ mapEl.addEventListener("dragleave", () => mapEl.classList.remove("dropping"));
 mapEl.addEventListener("drop", (event) => {
   event.preventDefault();
   mapEl.classList.remove("dropping");
+  if (fileDropPaths(event.dataTransfer).length) return;
   const raw = event.dataTransfer.getData("text/plain");
   const ids = raw.split("\n").filter(Boolean);
   if (!ids.length) {
@@ -261,7 +264,7 @@ async function loadPath(path) {
   const folder = path.trim();
   if (!folder) return;
   try {
-    await api("/api/open", { path: folder });
+    const { data } = await api("/api/open", { path: folder });
     selected.clear();
     anchor = null;
     previewTop = null;
@@ -269,11 +272,66 @@ async function loadPath(path) {
     openFolder = "";
     fitted = false;
     await refreshPhotos(true, false);
-    setStatus(`Opened ${folder}.`);
+    setStatus(`Opened ${data.path || folder}.`);
   } catch (error) {
     setStatus(error.message);
   }
 }
+
+async function openDropped(paths) {
+  if (!paths.length) return;
+  try {
+    const { data } = await api("/api/open", { paths });
+    document.getElementById("path").value = data.path || "";
+    selected.clear();
+    anchor = null;
+    previewTop = null;
+    selectionOrder = [];
+    openFolder = "";
+    fitted = false;
+    await refreshPhotos(true, false);
+    const chosen = (data.select || []).length;
+    setStatus(chosen ? `Opened ${data.path}.` : `Opened ${data.path}.`);
+  } catch (error) {
+    setStatus(error.message);
+  }
+}
+
+function fileDropPaths(transfer) {
+  if (!transfer) return [];
+  const listed = transfer.getData("text/uri-list") || "";
+  const plain = transfer.getData("text/plain") || "";
+  const lines = `${listed}\n${plain}`.split(/\r?\n/);
+  const paths = [];
+  for (const line of lines) {
+    const item = line.trim();
+    if (!item || item.startsWith("#")) continue;
+    if (item.startsWith("file:")) {
+      try {
+        paths.push(decodeURIComponent(new URL(item).pathname));
+      } catch (error) {
+        continue;
+      }
+    }
+  }
+  return paths;
+}
+
+function isFileDrag(transfer) {
+  if (!transfer) return false;
+  const types = [...(transfer.types || [])];
+  return types.includes("text/uri-list") || types.includes("Files");
+}
+
+async function geophotoReload() {
+  fitted = false;
+  openFolder = "";
+  await refreshPhotos(true, false);
+  const path = document.getElementById("path");
+  if (openFolder) path.value = openFolder;
+}
+
+window.geophotoReload = geophotoReload;
 
 async function refreshPhotos(schedule, keepDirty) {
   const { data } = await api("/api/photos");
@@ -285,6 +343,11 @@ async function refreshPhotos(schedule, keepDirty) {
     selectionOrder = [];
     libraryError = "";
     keepDirty = false;
+    pendingSelect = Array.isArray(data.select) ? data.select.slice() : [];
+    pendingSelectKey = String(data.select_generation || 0);
+  } else if (String(data.select_generation || 0) !== pendingSelectKey) {
+    pendingSelect = Array.isArray(data.select) ? data.select.slice() : [];
+    pendingSelectKey = String(data.select_generation || 0);
   }
   photos.clear();
   order = [];
@@ -304,6 +367,7 @@ async function refreshPhotos(schedule, keepDirty) {
       : "No folder open";
   }
   renderList();
+  applyPendingSelect();
   renderMarkers();
   if (!fitted && order.some((id) => photos.get(id).has_gps)) {
     const bounds = order
@@ -464,6 +528,25 @@ function selectedIds() {
     if (photos.has(id) && !ids.includes(id)) ids.push(id);
   }
   return ids;
+}
+
+function applyPendingSelect() {
+  if (!pendingSelect.length) return;
+  const ready = pendingSelect.filter((id) => photos.has(id));
+  if (!ready.length) {
+    if (!scanning) pendingSelect = [];
+    return;
+  }
+  selected.clear();
+  selectionOrder = [];
+  for (const id of ready) rememberSelected(id);
+  previewTop = ready[ready.length - 1];
+  anchor = previewTop;
+  if (ready.length === pendingSelect.length || !scanning) pendingSelect = [];
+  renderList();
+  fillPanel();
+  const row = document.querySelector("#list .photo.selected");
+  if (row) row.scrollIntoView({ block: "nearest" });
 }
 
 function selectShown() {
@@ -1104,11 +1187,36 @@ async function forgetKey() {
   }
 }
 
+document.addEventListener("dragover", (event) => {
+  if (!isFileDrag(event.dataTransfer)) return;
+  event.preventDefault();
+  document.body.classList.add("opening-drop");
+}, true);
+document.addEventListener("dragleave", (event) => {
+  if (event.target === document.documentElement || event.target === document.body) {
+    document.body.classList.remove("opening-drop");
+  }
+}, true);
+document.addEventListener("drop", (event) => {
+  const paths = fileDropPaths(event.dataTransfer);
+  document.body.classList.remove("opening-drop");
+  if (!paths.length) return;
+  event.preventDefault();
+  event.stopPropagation();
+  openDropped(paths);
+}, true);
+
 applyTheme();
 window.setInterval(applyTheme, 4000);
-api("/api/settings")
-  .then(({ data }) => {
+Promise.all([api("/api/settings"), api("/api/photos")])
+  .then(async ([settings, photosNow]) => {
+    const data = settings.data;
     if (!basemapChosen) setBasemap(data.map_style || "theme");
+    if (photosNow.data.folder) {
+      document.getElementById("path").value = photosNow.data.folder;
+      await refreshPhotos(true, false);
+      return;
+    }
     if (data.last_folder) {
       document.getElementById("path").value = data.last_folder;
       return loadPath(data.last_folder);

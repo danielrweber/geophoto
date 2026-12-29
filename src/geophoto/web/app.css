@@ -259,6 +259,7 @@ input[type="date"]::-webkit-calendar-picker-indicator {
 .map-wrap { position: relative; min-height: 0; }
 #map { height: 100%; background: var(--bg); }
 #map.dropping { outline: 2px solid var(--accent); outline-offset: -2px; }
+body.opening-drop { outline: 3px solid var(--accent); outline-offset: -3px; }
 
 .search {
   position: absolute;
