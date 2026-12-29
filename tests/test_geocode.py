@@ -350,6 +350,683 @@ class LookupTests(unittest.TestCase):
         self.assertEqual(place.country_code, "")
         self.assertIsNone(place.reverse_error)
 
+    def test_reverse_lookup_fills_nearest_coast_when_offshore_pin_has_no_place(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url:
+                if "56.884767" in url and "-136.480644" in url:
+                    raise GeocodeError("The geocoder returned HTTP 404.")
+                return {
+                    "city": "Sitka",
+                    "region": "Alaska",
+                    "country": "United States",
+                    "country_code": "US",
+                }
+            if "wbsearchentities" in url:
+                return {
+                    "search": [
+                        {
+                            "id": "Q41548537",
+                            "label": "Cape Edgecumbe",
+                            "match": {"type": "alias", "text": "Trubitsin Point"},
+                        }
+                    ]
+                }
+            if "wikidata.org" in url:
+                return {
+                    "entities": {
+                        "Q41548537": {
+                            "labels": {"en": {"value": "Cape Edgecumbe"}},
+                            "claims": {
+                                "P625": [
+                                    {
+                                        "mainsnak": {
+                                            "datavalue": {
+                                                "value": {
+                                                    "latitude": 57.0027778,
+                                                    "longitude": -135.8341667,
+                                                }
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                }
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9981700, "lon": -135.8584300},
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "relation",
+                        "tags": {"name": "Kruzof Island", "place": "island"},
+                        "members": [
+                            {
+                                "type": "way",
+                                "geometry": [
+                                    {"lat": 56.9981700, "lon": -135.8584300},
+                                    {"lat": 56.9977257, "lon": -135.8585003},
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "type": "node",
+                        "lat": 56.9947222,
+                        "lon": -135.8352778,
+                        "tags": {"name": "Trubitsin Point", "natural": "cape"},
+                    },
+                    {
+                        "type": "node",
+                        "lat": 57.0027778,
+                        "lon": -135.8341667,
+                        "tags": {
+                            "name": "Cape Edgecumbe",
+                            "natural": "cape",
+                            "wikidata": "Q41548537",
+                        },
+                    },
+                    {
+                        "type": "node",
+                        "lat": 57.05315,
+                        "lon": -135.33088,
+                        "tags": {"name": "Sitka", "place": "town"},
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(56.884767, -136.480644)
+        self.assertEqual(place.city, "Cape Edgecumbe")
+        self.assertEqual(place.state, "Alaska")
+        self.assertEqual(place.country, "United States")
+        self.assertEqual(place.country_code, "US")
+        self.assertEqual(place.altitude, 0.0)
+        self.assertIsNone(place.reverse_error)
+        self.assertIsNone(place.elevation_error)
+
+    def test_reverse_lookup_keeps_a_city_instead_of_a_distant_coast(self):
+        nominatim = {
+            "display_name": "Denver, Colorado, United States",
+            "address": {
+                "city": "Denver",
+                "state": "Colorado",
+                "country": "United States",
+                "country_code": "us",
+            },
+        }
+
+        def unexpected_coast(query):
+            raise AssertionError("coast search ran for a pin that already has a city")
+
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=nominatim), mock.patch(
+            "geophoto.reverse_geo.fetch_json", return_value={"elevation": [1609.0]}
+        ), mock.patch("geophoto.reverse_geo._overpass", side_effect=unexpected_coast) as coast:
+            place = reverse_lookup(39.7392, -104.9903)
+        coast.assert_not_called()
+        self.assertEqual(place.city, "Denver")
+        self.assertEqual(place.state, "Colorado")
+        self.assertEqual(place.country, "United States")
+        self.assertEqual(place.country_code, "US")
+        self.assertEqual(place.altitude, 1609.0)
+        self.assertIsNone(place.reverse_error)
+
+    def test_reverse_lookups_fill_an_offshore_coast_and_keep_a_city(self):
+        denver = {
+            "display_name": "Denver, Colorado, United States",
+            "address": {
+                "city": "Denver",
+                "state": "Colorado",
+                "country": "United States",
+                "country_code": "us",
+            },
+        }
+
+        def fake_nominatim(endpoint, params):
+            if abs(float(params["lat"]) - 39.7392) < 1e-4:
+                return denver
+            raise GeocodeError("The geocoder returned HTTP 629.")
+
+        def fake_fetch(url, headers=None):
+            if "elevation" in url and "56.884767" in url:
+                return {"elevation": [0.0]}
+            if "elevation" in url:
+                return {"elevation": [1609.0]}
+            if "geocoding.sh" in url and "56.884767" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {
+                    "city": "Sitka",
+                    "region": "Alaska",
+                    "country": "United States",
+                    "country_code": "US",
+                }
+            if "wbsearchentities" in url:
+                return {
+                    "search": [
+                        {
+                            "id": "Q41548537",
+                            "label": "Cape Edgecumbe",
+                            "match": {"type": "alias", "text": "Trubitsin Point"},
+                        }
+                    ]
+                }
+            if "wikidata.org" in url:
+                return {
+                    "entities": {
+                        "Q41548537": {
+                            "labels": {"en": {"value": "Cape Edgecumbe"}},
+                            "claims": {
+                                "P625": [
+                                    {
+                                        "mainsnak": {
+                                            "datavalue": {
+                                                "value": {
+                                                    "latitude": 57.0027778,
+                                                    "longitude": -135.8341667,
+                                                }
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                }
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "39.7392" in query or "-104.9903" in query:
+                raise AssertionError("coast search ran for the city pin")
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9981700, "lon": -135.8584300},
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "node",
+                        "lat": 56.9947222,
+                        "lon": -135.8352778,
+                        "tags": {"name": "Trubitsin Point", "natural": "cape"},
+                    },
+                    {
+                        "type": "node",
+                        "lat": 57.05315,
+                        "lon": -135.33088,
+                        "tags": {"name": "Sitka", "place": "town"},
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get", side_effect=fake_nominatim
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            found = reverse_lookups([(56.884767, -136.480644), (39.7392, -104.9903)])
+        coast = found[(56.884767, -136.480644)]
+        city = found[(39.7392, -104.9903)]
+        self.assertEqual(coast.city, "Cape Edgecumbe")
+        self.assertEqual(coast.state, "Alaska")
+        self.assertEqual(coast.country, "United States")
+        self.assertEqual(coast.country_code, "US")
+        self.assertEqual(coast.altitude, 0.0)
+        self.assertIsNone(coast.reverse_error)
+        self.assertEqual(city.city, "Denver")
+        self.assertEqual(city.state, "Colorado")
+        self.assertEqual(city.altitude, 1609.0)
+
+    def test_overpass_remark_tries_the_next_server(self):
+        from geophoto.reverse_geo import _overpass
+
+        class Response:
+            def __init__(self, payload):
+                self.payload = payload
+
+            def read(self):
+                return json.dumps(self.payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        calls = []
+
+        def fake_open(request, timeout=None):
+            calls.append(request.full_url)
+            if len(calls) == 1:
+                return Response(
+                    {
+                        "remark": "runtime error: Query timed out",
+                        "elements": [],
+                    }
+                )
+            return Response({"elements": [{"type": "node", "lat": 1, "lon": 2}]})
+
+        with mock.patch("geophoto.reverse_geo.urllib.request.urlopen", side_effect=fake_open):
+            data = _overpass("[out:json];node(1);out;")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(data["elements"][0]["lat"], 1)
+
+    def test_inland_pin_without_a_place_does_not_take_a_distant_coast(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [1600.0]}
+            if "geocoding.sh" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 39.70, "lon": -105.10},
+                                {"lat": 39.70, "lon": -104.90},
+                            ],
+                        }
+                    ]
+                }
+            raise AssertionError("named coast search ran for an inland pin")
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(39.80, -105.00)
+        self.assertEqual(place.city, "")
+        self.assertEqual(place.reverse_error, "The geocoder returned HTTP 629.")
+        self.assertEqual(place.altitude, 1600.0)
+
+    def test_lake_pin_keeps_its_city(self):
+        payload = {
+            "type": "lake",
+            "category": "natural",
+            "name": "Lake Example",
+            "display_name": "Lake Example, Denver",
+            "address": {
+                "city": "Denver",
+                "state": "Colorado",
+                "country": "United States",
+                "country_code": "us",
+                "suburb": "Civic Center",
+            },
+        }
+
+        def unexpected_coast(query):
+            raise AssertionError("coast search ran for a lake pin that already has a city")
+
+        with mock.patch("geophoto.reverse_geo.nominatim_get", return_value=payload), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=unexpected_coast
+        ):
+            place = reverse_place(39.7392, -104.9903)
+        self.assertEqual(place.city, "Denver")
+        self.assertEqual(place.state, "Colorado")
+        self.assertEqual(place.sublocation, "Civic Center")
+        self.assertEqual(place.country_code, "US")
+
+    def test_coast_name_can_come_from_a_mapped_way(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url and "56.884767" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {"region": "Alaska", "country": "United States", "country_code": "US"}
+            if "wikidata.org" in url:
+                return {"search": []}
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9981700, "lon": -135.8584300},
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "node",
+                        "lat": 57.05,
+                        "lon": -135.70,
+                        "tags": {"name": "Far Cape", "natural": "cape"},
+                    },
+                    {
+                        "type": "way",
+                        "tags": {"name": "Near Beach", "natural": "beach"},
+                        "geometry": [
+                            {"lat": 56.9980, "lon": -135.8584},
+                            {"lat": 56.9978, "lon": -135.8585},
+                        ],
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(56.884767, -136.480644)
+        self.assertEqual(place.city, "Near Beach")
+        self.assertEqual(place.state, "Alaska")
+        self.assertEqual(place.country_code, "US")
+
+    def test_coast_fill_when_nearest_point_is_the_way_start(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url and "56.884767" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {"region": "Alaska", "country": "United States", "country_code": "US"}
+            if "wbsearchentities" in url:
+                return {
+                    "search": [
+                        {
+                            "id": "Q41548537",
+                            "label": "Cape Edgecumbe",
+                            "match": {"type": "alias", "text": "Trubitsin Point"},
+                        }
+                    ]
+                }
+            if "wikidata.org" in url:
+                return {
+                    "entities": {
+                        "Q41548537": {
+                            "labels": {"en": {"value": "Cape Edgecumbe"}},
+                            "claims": {
+                                "P625": [
+                                    {
+                                        "mainsnak": {
+                                            "datavalue": {
+                                                "value": {
+                                                    "latitude": 57.0027778,
+                                                    "longitude": -135.8341667,
+                                                }
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                        }
+                    }
+                }
+            raise AssertionError(url)
+
+        coastline_calls = []
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                coastline_calls.append(query)
+                if len(coastline_calls) > 1:
+                    raise GeocodeError("The coast lookup failed.")
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                                {"lat": 56.9972814, "lon": -135.8585703},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "relation",
+                        "tags": {"name": "Kruzof Island", "place": "island"},
+                        "members": [
+                            {
+                                "type": "way",
+                                "geometry": [
+                                    {"lat": 56.9977257, "lon": -135.8585003},
+                                    {"lat": 56.9972814, "lon": -135.8585703},
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "type": "node",
+                        "lat": 56.9947222,
+                        "lon": -135.8352778,
+                        "tags": {"name": "Trubitsin Point", "natural": "cape"},
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(56.884767, -136.480644)
+        self.assertEqual(len(coastline_calls), 1)
+        self.assertEqual(place.city, "Cape Edgecumbe")
+        self.assertEqual(place.state, "Alaska")
+        self.assertEqual(place.country_code, "US")
+        self.assertEqual(place.altitude, 0.0)
+
+    def test_coast_name_can_come_from_a_relation(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url and "56.884767" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {"region": "Alaska", "country": "United States", "country_code": "US"}
+            if "wikidata.org" in url:
+                return {"search": []}
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9981700, "lon": -135.8584300},
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "node",
+                        "lat": 57.05,
+                        "lon": -135.70,
+                        "tags": {"name": "Far Cape", "natural": "cape"},
+                    },
+                    {
+                        "type": "relation",
+                        "tags": {"name": "Near Peninsula", "natural": "peninsula"},
+                        "members": [
+                            {
+                                "type": "way",
+                                "geometry": [
+                                    {"lat": 56.9980, "lon": -135.8584},
+                                    {"lat": 56.9978, "lon": -135.8585},
+                                ],
+                            }
+                        ],
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(56.884767, -136.480644)
+        self.assertEqual(place.city, "Near Peninsula")
+        self.assertEqual(place.country_code, "US")
+
+    def test_coast_fill_at_a_corner_does_not_depend_on_way_order(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url and "-0.012" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {"region": "Alaska", "country": "United States", "country_code": "US"}
+            if "wikidata.org" in url:
+                return {"search": []}
+            raise AssertionError(url)
+
+        south = {
+            "type": "way",
+            "geometry": [
+                {"lat": -0.005, "lon": 0.0},
+                {"lat": 0.0, "lon": 0.01},
+            ],
+        }
+        north = {
+            "type": "way",
+            "geometry": [
+                {"lat": 0.0, "lon": 0.01},
+                {"lat": 0.005, "lon": 0.0},
+            ],
+        }
+
+        def lookup(ways):
+            def fake_overpass(query):
+                if "coastline" in query:
+                    return {"elements": ways}
+                return {
+                    "elements": [
+                        {
+                            "type": "node",
+                            "lat": 0.0,
+                            "lon": 0.01,
+                            "tags": {"name": "Corner Cape", "natural": "cape"},
+                        }
+                    ]
+                }
+
+            with mock.patch(
+                "geophoto.reverse_geo.nominatim_get",
+                side_effect=GeocodeError("The geocoder returned HTTP 629."),
+            ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+                "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+            ):
+                return reverse_lookup(-0.012, 0.016)
+
+        for ways in ([north, south], [south, north]):
+            place = lookup(ways)
+            self.assertEqual(place.city, "Corner Cape")
+            self.assertEqual(place.country_code, "US")
+            self.assertEqual(place.altitude, 0.0)
+
+    def test_closer_island_node_beats_a_farther_cape(self):
+        def fake_fetch(url, headers=None):
+            if "elevation" in url:
+                return {"elevation": [0.0]}
+            if "geocoding.sh" in url and "56.884767" in url:
+                raise GeocodeError("The geocoder returned HTTP 404.")
+            if "geocoding.sh" in url:
+                return {"region": "Alaska", "country": "United States", "country_code": "US"}
+            if "wikidata.org" in url:
+                return {"search": []}
+            raise AssertionError(url)
+
+        def fake_overpass(query):
+            if "coastline" in query:
+                return {
+                    "elements": [
+                        {
+                            "type": "way",
+                            "geometry": [
+                                {"lat": 56.9981700, "lon": -135.8584300},
+                                {"lat": 56.9977257, "lon": -135.8585003},
+                            ],
+                        }
+                    ]
+                }
+            return {
+                "elements": [
+                    {
+                        "type": "node",
+                        "lat": 56.9980,
+                        "lon": -135.8560,
+                        "tags": {"name": "Near Island", "place": "island"},
+                    },
+                    {
+                        "type": "node",
+                        "lat": 57.05,
+                        "lon": -135.70,
+                        "tags": {"name": "Far Cape", "natural": "cape"},
+                    },
+                ]
+            }
+
+        with mock.patch(
+            "geophoto.reverse_geo.nominatim_get",
+            side_effect=GeocodeError("The geocoder returned HTTP 629."),
+        ), mock.patch("geophoto.reverse_geo.fetch_json", side_effect=fake_fetch), mock.patch(
+            "geophoto.reverse_geo._overpass", side_effect=fake_overpass
+        ):
+            place = reverse_lookup(56.884767, -136.480644)
+        self.assertEqual(place.city, "Near Island")
+        self.assertEqual(place.country_code, "US")
+
+    def test_water_side_unwraps_the_dateline(self):
+        from geophoto.reverse_geo import _on_water_side
+
+        # Coast runs north along 180. Land is west, water is east.
+        self.assertFalse(_on_water_side(0.0, 179.9, -0.1, 179.95, 0.1, 179.95))
+        self.assertTrue(_on_water_side(0.0, -179.9, -0.1, 179.95, 0.1, 179.95))
+        self.assertTrue(_on_water_side(0.0, -179.8, -0.1, 179.95, 0.1, -179.95))
+
     def test_google_without_a_key_is_an_error(self):
         with mock.patch.dict("os.environ", {"GOOGLE_MAPS_API_KEY": ""}, clear=False):
             with self.assertRaises(Exception) as caught:
