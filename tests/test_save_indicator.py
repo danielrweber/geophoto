@@ -238,6 +238,24 @@ class SaveStateTests(unittest.TestCase):
         self.assertFalse(decision["unsaved"])
         self.assertEqual(decision["kind"], "saved")
 
+    def test_dirty_panel_stays_unsaved_when_overwrite_is_cancelled(self):
+        decision = self.decide(
+            _photo(),
+            {
+                "selected": True,
+                "panel": _panel(
+                    coordinates="40.015000, -105.270500",
+                    altitude="1655",
+                    heading="180",
+                    city="Boulder",
+                    dirty=("coordinates", "altitude", "heading", "city"),
+                ),
+                "pending": None,
+            },
+        )
+        self.assertTrue(decision["unsaved"])
+        self.assertEqual(decision["kind"], "unsaved")
+
 
 class SaveIndicatorUiTests(unittest.TestCase):
     def test_photos_list_uses_save_dots_and_keeps_the_gps_label(self):
@@ -251,7 +269,23 @@ class SaveIndicatorUiTests(unittest.TestCase):
         self.assertIn("pendingPlaces.get(photo.id) || unsavedEdits.get(photo.id)", script)
         self.assertIn("unsavedEdits.delete(id)", script)
         self.assertIn("for (const [id, fields] of intended) unsavedEdits.set(id, fields);", script)
-        self.assertIn("if (!selected.has(id)) {\n      selectOnly(id);\n      fillPanel();", script)
+        self.assertIn(
+            "if (!selected.has(id)) {\n      selectOnly(id);\n      fillPanel();\n    }\n    event.dataTransfer.setData",
+            script,
+        )
+        self.assertNotIn(
+            "if (!selected.has(id)) {\n      selectOnly(id);\n      fillPanel();\n      renderList();",
+            script,
+        )
+        self.assertIn('button.addEventListener("dragend"', script)
+        self.assertIn(
+            'document.getElementById("confirm").showModal();\n      renderList();',
+            script,
+        )
+        self.assertNotIn(
+            'document.getElementById("confirm").showModal();\n      fillPanel();',
+            script,
+        )
         self.assertIn('kind === "unsaved" ? " unsaved"', script)
         self.assertIn('if (photo.has_gps) bits.push("GPS")', script)
         self.assertIn(".dot.unsaved { background: var(--danger); }", css)

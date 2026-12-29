@@ -485,11 +485,13 @@ function rowFor(id, ids) {
     if (!selected.has(id)) {
       selectOnly(id);
       fillPanel();
-      renderList();
-      renderMarkers();
     }
     event.dataTransfer.setData("text/plain", [...selected].join("\n"));
     event.dataTransfer.effectAllowed = "copy";
+  });
+  button.addEventListener("dragend", () => {
+    renderList();
+    renderMarkers();
   });
   return button;
 }
@@ -1313,7 +1315,6 @@ async function submitWrite(body, preface) {
       document.getElementById("confirm-text").textContent =
         `${count} ${count === 1 ? "photo already has" : "photos already have"} GPS coordinates. Overwrite them? Skip leaves those files alone and still writes the rest.`;
       document.getElementById("confirm").showModal();
-      fillPanel();
       renderList();
       return;
     }
