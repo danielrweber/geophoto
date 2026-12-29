@@ -10,7 +10,6 @@
   --selection: color-mix(in srgb, var(--accent) 28%, var(--bg));
   --line: color-mix(in srgb, var(--fg) 18%, var(--bg));
   --font: "JetBrainsMono Nerd Font", "JetBrainsMono NF", "JetBrains Mono", ui-monospace, monospace;
-  --map-filter: invert(1) hue-rotate(168deg) saturate(0.35) brightness(1.12) contrast(0.9);
   color-scheme: dark;
 }
 
@@ -290,10 +289,6 @@ body.opening-drop { outline: 3px solid var(--accent); outline-offset: -3px; }
   background: var(--accent);
   color: var(--on-accent);
   border-color: var(--accent);
-}
-
-.leaflet-container.basemap-theme .leaflet-tile-pane {
-  filter: var(--map-filter);
 }
 
 #search-form {

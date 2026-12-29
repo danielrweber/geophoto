@@ -18,7 +18,8 @@ from geophoto.metadata import GeoUpdate, MetadataError, apply_written, read_many
 from geophoto.reverse_geo import reverse_lookup, reverse_place
 from geophoto.settings import Settings, load_settings, normalize_map_style, save_settings
 from geophoto.tagging import PhotoRef, commit, plan_writes
-from geophoto.theme import theme_payload
+from geophoto.map_theme import TileError, normalize_tile, palette_stamp, render_theme_tile
+from geophoto.theme import load_palette, readable_palette, theme_payload
 
 WEB_ROOT = Path(__file__).resolve().parent / "web"
 STATIC = {
@@ -89,7 +90,11 @@ def _handler(state: State):
                     return
                 query = urllib.parse.parse_qs(parsed.query)
                 if method == "GET" and path == "/api/theme":
-                    self._json(200, theme_payload())
+                    payload = theme_payload()
+                    payload["map_stamp"] = palette_stamp(readable_palette(load_palette()))
+                    self._json(200, payload)
+                elif method == "GET" and path.startswith("/api/theme-tile/"):
+                    self._theme_tile(path)
                 elif method == "GET" and path == "/api/photos":
                     self._json(200, state.library.snapshot())
                 elif method == "GET" and path == "/api/thumb":
@@ -116,6 +121,8 @@ def _handler(state: State):
                 self._json(400, {"error": str(exc)})
             except (MetadataError, GeocodeError) as exc:
                 self._json(400, {"error": str(exc)})
+            except (BrokenPipeError, ConnectionResetError):
+                return
             except Exception as exc:
                 self._json(500, {"error": str(exc)})
 
@@ -163,6 +170,31 @@ def _handler(state: State):
                 mime = "text/css; charset=utf-8"
             self.send_response(200)
             self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _theme_tile(self, path: str) -> None:
+            parts = path.strip("/").split("/")
+            if len(parts) != 5 or parts[0] != "api" or parts[1] != "theme-tile" or not parts[4].endswith(".png"):
+                self._json(404, {"error": "Not found."})
+                return
+            try:
+                zoom = int(parts[2])
+                column = int(parts[3])
+                row = int(parts[4][:-4])
+                normalize_tile(zoom, column, row)
+            except ValueError:
+                self._json(400, {"error": "Map tile is out of range."})
+                return
+            try:
+                raw = render_theme_tile(zoom, column, row)
+            except TileError as exc:
+                self._json(502, {"error": str(exc)})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()

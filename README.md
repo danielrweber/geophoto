@@ -2,7 +2,7 @@
 
 Geotag a folder of photos on a map, and look up coordinates from the terminal.
 
-The window follows the active Omarchy theme: background, foreground, accent, and mode from `colors.toml`, and the desktop font (JetBrainsMono Nerd Font when that is what Omarchy is using). Labels, fields, and buttons use the theme foreground. If a theme color would sit too close to its background, GeoPhoto picks a contrasting color so the text stays readable. An open window picks up a theme change without a restart. The terminal command is `geo`.
+The window follows the active Omarchy theme: background, foreground, accent, mode, and the other `colors.toml` colors, and the desktop font (JetBrainsMono Nerd Font when that is what Omarchy is using). Labels, fields, and buttons use the theme foreground. The Theme map paints land, water, roads, and labels from that same palette. If a theme color would sit too close to its background, GeoPhoto picks a contrasting color so the text stays readable. An open window picks up a theme change without a restart. The terminal command is `geo`.
 
 ## Install on Omarchy
 
@@ -106,7 +106,7 @@ If a selected photo already has GPS and the new point is different, GeoPhoto ask
 
 Search moves the map to a place, business, or address. It uses the same lookup as `geo` and does not write a photo. The result list stays inside the map and scrolls, so the photo list, the map, and the side panel stay reachable. Pick one of the hits to zoom there. The list then closes, and the query stays in the search bar. Assign, next to the search field, lists those same hits and writes the one you pick onto the selected photos, including elevation and city, state or province, country, country code, and sublocation when the lookup has them.
 
-The map opens on Theme. Settings can change that default to Street, Terrain, or Theme, and the choice is saved. The map control switches Street (OpenStreetMap), Terrain (OpenTopoMap), and Theme for the current window. Theme recolors the street tiles from the active Omarchy palette. Terrain keeps OpenTopoMap's own colors and can stay at the same close zoom as the other styles.
+The map opens on Theme. Settings can change that default to Street, Terrain, or Theme, and the choice is saved. The map control switches Street (OpenStreetMap), Terrain (OpenTopoMap), and Theme for the current window. Theme starts from the street tiles and paints land, water, parks, roads, and labels with the live Omarchy palette. Terrain keeps OpenTopoMap's own colors and can stay at the same close zoom as the other styles.
 
 At half width the photo list, map, and Selection panel stay side by side. The map keeps most of the space.
 
@@ -136,7 +136,7 @@ If Immich sees a different path than this computer (a Docker mount, for example)
 
 ### Theme
 
-GeoPhoto reads the live Omarchy palette from `~/.local/state/omarchy/current/theme/colors.toml`, then `~/.config/omarchy/current/theme/colors.toml`. If neither file is there, it looks under `~/.config/omarchy`, `~/.local/share/omarchy`, and `~/.local/state/omarchy`, preferring a path with `current`. It uses `background`, `foreground`, `accent`, and `mode`. Labels, fields, and buttons take the foreground. If the foreground, muted labels, or button text would be too close to the surface behind them, the window uses a contrasting color instead. The open window checks that palette every few seconds, so a theme switch recolors the chrome and the Theme map without a restart. The font comes from the Omarchy font setting, then the GTK font, then JetBrainsMono Nerd Font. `GEOPHOTO_COLORS` can point at a specific `colors.toml`. If no palette is found, the window uses an Everforest fallback.
+GeoPhoto reads the live Omarchy palette from `~/.local/state/omarchy/current/theme/colors.toml`, then `~/.config/omarchy/current/theme/colors.toml`. If neither file is there, it looks under `~/.config/omarchy`, `~/.local/share/omarchy`, and `~/.local/state/omarchy`, preferring a path with `current`. It uses `background`, `foreground`, `accent`, `mode`, and the other `colors.toml` colors, including named colors such as `blue`, `cyan`, and `green`, or `color0` through `color15` on older palettes. Labels, fields, and buttons take the foreground. If the foreground, muted labels, or button text would be too close to the surface behind them, the window uses a contrasting color instead. The Theme map uses that same palette: land follows the background, labels follow the foreground, roads follow the accent, water follows cyan or blue, and parks follow green. The open window checks that palette every few seconds, so a theme switch recolors the chrome and the Theme map without a restart. The font comes from the Omarchy font setting, then the GTK font, then JetBrainsMono Nerd Font. `GEOPHOTO_COLORS` can point at a specific `colors.toml`. If no palette is found, the window uses an Everforest fallback.
 
 ## `geo`
 
@@ -160,7 +160,7 @@ On Linux the coordinates are copied with `wl-copy`. On macOS the same command us
 
 ## Limits
 
-- Theme recolors the street tiles with a filter taken from the Omarchy background and accent. It is not a separate vector style. Terrain is left as OpenTopoMap draws it.
+- Theme recolors OpenStreetMap street tiles from the live Omarchy palette. It is not a separate vector style. Street keeps the original tiles, and Terrain is left as OpenTopoMap draws it.
 - HEIC writes use EXIF and XMP, without IPTC. ExifTool older than 13.49 warns that iPhone motion photos want that version or newer.
 - HEIC and HEIF list previews need a decoder that can read the file, usually libheif with HEVC support. Without that decoder the row shows a plain placeholder.
 - Photon can fail on a network that closes its TLS connection. Nominatim still answers, and `osm` keeps those hits.
