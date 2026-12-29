@@ -4,6 +4,7 @@
   --accent: #7fbbb3;
   --muted: color-mix(in srgb, var(--fg) 78%, var(--bg));
   --danger: #e67e80;
+  --saved: #a7c080;
   --panel: color-mix(in srgb, var(--fg) 8%, var(--bg));
   --field: color-mix(in srgb, var(--bg) 88%, var(--fg));
   --on-accent: var(--bg);
@@ -253,7 +254,8 @@ input[type="date"]::-webkit-calendar-picker-indicator {
   background: var(--muted);
 }
 
-.dot.on { background: var(--accent); }
+.dot.on { background: var(--saved); }
+.dot.unsaved { background: var(--danger); }
 
 .map-wrap { position: relative; min-height: 0; }
 #map { height: 100%; background: var(--bg); }

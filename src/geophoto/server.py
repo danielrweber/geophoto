@@ -25,6 +25,7 @@ WEB_ROOT = Path(__file__).resolve().parent / "web"
 STATIC = {
     "/app.css": "app.css",
     "/app.js": "app.js",
+    "/save_state.js": "save_state.js",
     "/vendor/leaflet.css": "vendor/leaflet.css",
     "/vendor/leaflet.js": "vendor/leaflet.js",
 }
