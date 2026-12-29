@@ -123,6 +123,8 @@ At half width the photo list, map, and Selection panel stay side by side. The ma
 
 An existing sidecar is edited in place. GPS, elevation, heading, and place tags change; other XMP, such as develop settings, stays. Embedded JPEG and HEIC metadata is edited the same way, so unrelated EXIF, XMP, and IPTC is not wiped.
 
+After a successful JPEG or HEIC write, GeoPhoto updates a sibling RapidRAW cache when one already exists. That cache is named like `photo.jpg.rrdata`. RapidRAW prefers it over the photo, so the GPS, altitude, heading, and place names in the cache are rewritten to match the file. Rating, flag, title, caption, develop adjustments, and unrelated EXIF stay. GeoPhoto does not create a `.rrdata` when RapidRAW has not written one, and it does not rewrite a RapidRAW `.xmp` sidecar.
+
 GPS is latitude, longitude, and altitude. Place names are city, state/province, country, country code, and sublocation. Heading is written only when the panel has one, and the reference is true north.
 
 iPhone motion-photo HEICs are safer with ExifTool 13.49 or newer. Set `EXIFTOOL` to that binary if the system one is older. The window says so when it writes a HEIC with an older ExifTool.
