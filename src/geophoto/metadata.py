@@ -223,10 +223,11 @@ def read_info(path: Path) -> GeoInfo:
 def read_many(paths: list[Path]) -> dict[str, GeoInfo]:
     """Read embedded metadata. A missing file is omitted, not treated as empty.
 
-    Raw files use RapidRAW's IMG_0001.xmp as the location record when that
-    sidecar has location fields, including cleared place names. A RapidRAW
-    packet that only has rating or title leaves the raw file's own location
-    in place. If IMG_0001.xmp is missing, an older GeoPhoto IMG_0001.DNG.xmp
+    A RapidRAW IMG_0001.xmp overlays the location fields it actually has.
+    Missing coordinates, altitude, heading, and place names still come from
+    the raw file or from an older IMG_0001.DNG.xmp. After GeoPhoto writes
+    IMG_0001.xmp, that packet is the location record, including cleared
+    fields. If IMG_0001.xmp is missing, an older GeoPhoto IMG_0001.DNG.xmp
     is still read. JPEG and other embedded photos ignore sidecars, so a clear
     is not filled back in from a leftover file.
     """
@@ -502,6 +503,7 @@ def _exif_batch(paths: list[Path]) -> dict[str, dict]:
         "-XMP-exif:GPSImgDirection",
         "-XMP-exif:GPSImgDirectionRef",
         "-Composite:GPSAltitude",
+        "-XMP-x:XMPToolkit",
         "-DateTimeOriginal",
         "-IPTC:City",
         "-IPTC:Province-State",
@@ -724,26 +726,18 @@ def _complete_raw_update(path: Path, update: GeoUpdate) -> GeoUpdate:
     return merged
 
 
-def _has_location(info: GeoInfo) -> bool:
-    return bool(
-        info.has_gps
-        or info.altitude is not None
-        or info.heading is not None
-        or info.city
-        or info.state
-        or info.country
-        or info.country_code
-        or info.sublocation
-    )
-
-
-def _info_from_sidecar(raw: dict[str, dict], sidecar: Path | None) -> GeoInfo | None:
+def _sidecar_tags(raw: dict[str, dict], sidecar: Path | None) -> dict | None:
     if sidecar is None:
         return None
-    extra = _tags_for(raw, sidecar)
-    if extra is None:
-        return None
-    return _info_from_tags(extra)
+    return _tags_for(raw, sidecar)
+
+
+def _geophoto_wrote_sidecar(tags: dict | None) -> bool:
+    """GeoPhoto writes through ExifTool, which stamps the packet as the location record."""
+    if not tags:
+        return False
+    toolkit = str(tags.get("XMP-x:XMPToolkit") or tags.get("XMPToolkit") or "")
+    return "exiftool" in toolkit.lower()
 
 
 def _merge_raw_sidecars(
@@ -752,18 +746,27 @@ def _merge_raw_sidecars(
     preferred: Path | None,
     legacy: Path | None,
 ) -> GeoInfo:
-    """Use RapidRAW's photo.xmp when it has location. Otherwise keep older location."""
-    preferred_info = _info_from_sidecar(raw, preferred)
-    legacy_info = _info_from_sidecar(raw, legacy)
-    if preferred_info is not None and _has_location(preferred_info):
+    """Keep every location field that any raw sidecar or the photo still has.
+
+    A RapidRAW photo.xmp only overrides the fields it stores. After GeoPhoto
+    writes that file, missing fields stay missing so a clear does not come back
+    from the raw file or from photo.dng.xmp.
+    """
+    preferred_tags = _sidecar_tags(raw, preferred)
+    legacy_tags = _sidecar_tags(raw, legacy)
+    preferred_info = _info_from_tags(preferred_tags) if preferred_tags is not None else None
+    legacy_info = _info_from_tags(legacy_tags) if legacy_tags is not None else None
+    if preferred is None:
+        if legacy_info is not None:
+            return _prefer_sidecar(info, legacy_info)
+        return info
+    if preferred_info is not None and _geophoto_wrote_sidecar(preferred_tags):
         return _prefer_sidecar(info, preferred_info)
     if preferred_info is not None:
         info = _overlay_sidecar(info, preferred_info)
-    if legacy_info is None:
-        return info
-    if preferred is None:
-        return _prefer_sidecar(info, legacy_info)
-    return _overlay_sidecar(info, legacy_info)
+    if legacy_info is not None:
+        info = _fill_missing_location(info, legacy_info)
+    return info
 
 
 def _prefer_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
@@ -791,15 +794,34 @@ def _overlay_sidecar(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
     if sidecar.has_gps:
         base.lat = sidecar.lat
         base.lon = sidecar.lon
-        if sidecar.altitude is not None:
-            base.altitude = sidecar.altitude
-        if sidecar.heading is not None:
-            base.heading = sidecar.heading
-            base.heading_ref = sidecar.heading_ref
+    if sidecar.altitude is not None:
+        base.altitude = sidecar.altitude
+    if sidecar.heading is not None:
+        base.heading = sidecar.heading
+        base.heading_ref = sidecar.heading_ref
     for field in ("city", "state", "country", "country_code", "sublocation"):
         value = getattr(sidecar, field)
         if value:
             setattr(base, field, value)
+    if sidecar.taken and not base.taken:
+        base.taken = sidecar.taken
+        base.date = sidecar.date
+    return base
+
+
+def _fill_missing_location(base: GeoInfo, sidecar: GeoInfo) -> GeoInfo:
+    """Copy location fields the current record does not already have."""
+    if not base.has_gps and sidecar.has_gps:
+        base.lat = sidecar.lat
+        base.lon = sidecar.lon
+    if base.altitude is None and sidecar.altitude is not None:
+        base.altitude = sidecar.altitude
+    if base.heading is None and sidecar.heading is not None:
+        base.heading = sidecar.heading
+        base.heading_ref = sidecar.heading_ref
+    for field in ("city", "state", "country", "country_code", "sublocation"):
+        if not getattr(base, field) and getattr(sidecar, field):
+            setattr(base, field, getattr(sidecar, field))
     if sidecar.taken and not base.taken:
         base.taken = sidecar.taken
         base.date = sidecar.date

@@ -296,6 +296,139 @@ class MetadataTests(unittest.TestCase):
             self.assertEqual(tags.get("Title"), "Keep this title")
             self.assertEqual(str(tags.get("Rating")), "2")
 
+    def test_partial_rapidraw_sidecar_keeps_other_location(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            sidecar = folder / "IMG_0001.xmp"
+            sidecar.write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    photoshop:City="Only City"/>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(
+                donor,
+                GeoUpdate(
+                    lat=10,
+                    lon=20,
+                    altitude=30,
+                    write_altitude=True,
+                    heading=40,
+                    write_heading=True,
+                    city="Legacy City",
+                    state="Colorado",
+                ),
+            )
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            info = read_info(raw)
+            self.assertEqual(info.city, "Only City")
+            self.assertAlmostEqual(info.lat, 10, places=4)
+            self.assertAlmostEqual(info.lon, 20, places=4)
+            self.assertAlmostEqual(info.altitude, 30, places=1)
+            self.assertAlmostEqual(info.heading, 40, places=1)
+            self.assertEqual(info.state, "Colorado")
+            write_geo(raw, GeoUpdate(heading=45, write_heading=True))
+            kept = read_info(raw)
+            self.assertEqual(kept.city, "Only City")
+            self.assertAlmostEqual(kept.lat, 10, places=4)
+            self.assertAlmostEqual(kept.heading, 45, places=1)
+            self.assertTrue(legacy.is_file())
+
+            sidecar.write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/">
+   <exif:GPSLatitude>11</exif:GPSLatitude>
+   <exif:GPSLongitude>21</exif:GPSLongitude>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            gps_only = read_info(raw)
+            self.assertAlmostEqual(gps_only.lat, 11, places=4)
+            self.assertAlmostEqual(gps_only.lon, 21, places=4)
+            self.assertEqual(gps_only.city, "Legacy City")
+            self.assertEqual(gps_only.state, "Colorado")
+
+    def test_clearing_the_last_place_field_does_not_restore_legacy_city(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            sidecar = folder / "IMG_0001.xmp"
+            sidecar.write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+    photoshop:City="Only City"/>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            donor = folder / "donor.dng"
+            donor.write_bytes(b"donor")
+            write_geo(donor, GeoUpdate(city="Legacy City"))
+            legacy = folder / "IMG_0001.DNG.xmp"
+            legacy.write_text(sidecar_path(donor).read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(read_info(raw).city, "Only City")
+            write_geo(raw, GeoUpdate(city=""))
+            cleared = read_info(raw)
+            self.assertEqual(cleared.city, "")
+            self.assertTrue(legacy.is_file())
+            self.assertIn("Legacy City", legacy.read_text(encoding="utf-8"))
+
+    def test_rating_only_sidecar_keeps_legacy_altitude_and_heading(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            raw = folder / "IMG_0001.DNG"
+            raw.write_bytes(b"raw-bytes")
+            (folder / "IMG_0001.xmp").write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="RapidRAW">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="1"/>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            (folder / "IMG_0001.DNG.xmp").write_text(
+                """<?xml version="1.0" encoding="UTF-8"?>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/">
+   <exif:GPSAltitude>12</exif:GPSAltitude>
+   <exif:GPSAltitudeRef>0</exif:GPSAltitudeRef>
+   <exif:GPSImgDirection>90</exif:GPSImgDirection>
+   <exif:GPSImgDirectionRef>T</exif:GPSImgDirectionRef>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+""",
+                encoding="utf-8",
+            )
+            info = read_info(raw)
+            self.assertAlmostEqual(info.altitude, 12, places=1)
+            self.assertAlmostEqual(info.heading, 90, places=1)
+            self.assertTrue(str(info.heading_ref).upper().startswith("T"))
+
     def test_jpeg_geotag_keeps_unrelated_exif(self):
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / "frame.jpg"
